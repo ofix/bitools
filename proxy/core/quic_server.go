@@ -15,6 +15,7 @@ import (
 func handleTunnelStream(st io.ReadWriteCloser) {
 	fmt.Println("[stream] new tunnel stream")
 
+	// 读取目标地址
 	var lenBuf [2]byte
 	_, err := io.ReadFull(st, lenBuf[:])
 	if err != nil {
@@ -22,8 +23,7 @@ func handleTunnelStream(st io.ReadWriteCloser) {
 		return
 	}
 	addrLen := binary.BigEndian.Uint16(lenBuf[:])
-	const maxAddr = 256
-	if addrLen <= 0 || addrLen > maxAddr {
+	if addrLen == 0 || addrLen > 256 {
 		fmt.Println("[stream] bad addr len")
 		return
 	}
@@ -41,33 +41,37 @@ func handleTunnelStream(st io.ReadWriteCloser) {
 		fmt.Printf("[stream] dial %s err: %v\n", target, err)
 		return
 	}
-	fmt.Printf("[stream] dial ok: %s\n", target)
 	defer remote.Close()
+	fmt.Printf("[stream] dial ok: %s\n", target)
+
+	// ✅ 修复：任一方向结束后立即关闭两端，避免死锁
+	var once sync.Once
+	closeAll := func() {
+		once.Do(func() {
+			st.Close()
+			remote.Close()
+		})
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 
-	// st -> remote （客户端上行 → 远端网站）
+	// 上行：stream → remote
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(remote, st)
-		if tc, ok := remote.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
-		}
+		io.Copy(remote, st)
+		closeAll() // 上行结束，关闭两端
 	}()
 
-	// remote -> st （远端网站 → 客户端下行）
+	// 下行：remote → stream
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(st, remote)
-		// ❗ 关键：这里不要立刻 st.Close()！
+		io.Copy(st, remote)
+		closeAll() // 下行结束，关闭两端
 	}()
 
-	// 等待双向全部拷贝结束
 	wg.Wait()
-	// 双向都EOF之后，才关闭QUIC stream
-	_ = st.Close()
-	fmt.Println("[stream] send write-side FIN")
+	fmt.Println("[stream] tunnel closed")
 }
 
 func NewQUICServer(listen string, cert tls.Certificate) error {

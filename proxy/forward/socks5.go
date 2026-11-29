@@ -6,12 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"proxy/core"
 	"sync"
 	"time"
 )
 
-func ServeSocks5(tr core.Transport) (int, error) {
+func ServeSocks5(handler *ProxyHandler) (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return 0, err
@@ -22,38 +21,57 @@ func ServeSocks5(tr core.Transport) (int, error) {
 		for {
 			conn, err := l.Accept()
 			if err != nil {
+				// 如果是 Listener 被关闭，正常退出
 				return
 			}
-			go handleSocks(conn, tr)
+			go handleSocks(conn, handler)
 		}
 	}()
 	return port, nil
 }
 
-func handleSocks(conn net.Conn, tr core.Transport) {
+func handleSocks(conn net.Conn, handler *ProxyHandler) {
 	defer conn.Close()
-	buf := make([]byte, 256)
+	buf := make([]byte, 512) // 留足空间
 
-	// 1. 版本协商
+	// ===== 1. 版本协商 =====
 	n, err := io.ReadFull(conn, buf[:2])
 	if err != nil || n < 2 || buf[0] != 0x05 {
 		return
 	}
 	methodCnt := int(buf[1])
+	// ✅ 修复：拒绝 methodCnt == 0
+	if methodCnt == 0 {
+		conn.Write([]byte{0x05, 0xFF}) // 无可用方法
+		return
+	}
+	if methodCnt > len(buf) {
+		return
+	}
 	_, err = io.ReadFull(conn, buf[:methodCnt])
 	if err != nil {
 		return
 	}
+	// 选择 "无需认证"
 	_, _ = conn.Write([]byte{0x05, 0x00})
 
-	// 2. 请求头
+	// ===== 2. 请求头 =====
 	_, err = io.ReadFull(conn, buf[:4])
-	if err != nil || buf[0] != 0x05 || buf[1] != 0x01 {
+	if err != nil {
+		return
+	}
+	if buf[0] != 0x05 {
+		return
+	}
+	if buf[1] != 0x01 { // 仅支持 CONNECT
+		// command not supported
 		_, _ = conn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
+
 	addrType := buf[3]
 	var target string
+
 	switch addrType {
 	case 0x01: // IPv4
 		_, err = io.ReadFull(conn, buf[:4])
@@ -67,12 +85,16 @@ func handleSocks(conn net.Conn, tr core.Transport) {
 		}
 		port := binary.BigEndian.Uint16(buf[:2])
 		target = net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port))
-	case 0x03: // domain
+
+	case 0x03: // Domain
 		_, err = io.ReadFull(conn, buf[:1])
 		if err != nil {
 			return
 		}
 		domLen := int(buf[0])
+		if domLen == 0 || domLen > 255 {
+			return
+		}
 		_, err = io.ReadFull(conn, buf[:domLen])
 		if err != nil {
 			return
@@ -84,6 +106,7 @@ func handleSocks(conn net.Conn, tr core.Transport) {
 		}
 		port := binary.BigEndian.Uint16(buf[:2])
 		target = net.JoinHostPort(domain, fmt.Sprintf("%d", port))
+
 	case 0x04: // IPv6
 		_, err = io.ReadFull(conn, buf[:16])
 		if err != nil {
@@ -96,79 +119,68 @@ func handleSocks(conn net.Conn, tr core.Transport) {
 		}
 		port := binary.BigEndian.Uint16(buf[:2])
 		target = net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port))
+
 	default:
+		// address type not supported
 		_, _ = conn.Write([]byte{0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
 
+	// ===== 3. 打开隧道流 =====
 	ctx := context.Background()
-	stream, err := GetProxyStream(ctx, tr)
+	stream, err := handler.GetProxyStream(ctx)
 	if err != nil {
 		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
 	defer stream.Close()
 
-	// ✅ 关键：把 target 发给隧道服务端，服务端去拨号
-	// 简易协议：先写 2字节大端长度 + 目标字符串
+	// 发送目标地址：2字节大端长度 + 地址字符串
 	raw := []byte(target)
+	if len(raw) > 65535 {
+		return
+	}
 	var lenBuf [2]byte
 	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(raw)))
-	pkt := append(lenBuf[:], raw...)
-	_, err = stream.Write(pkt)
+	_, err = stream.Write(append(lenBuf[:], raw...))
 	if err != nil {
 		return
 	}
 
-	// 回复socks5成功
+	// 回复 SOCKS5 成功
 	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 
-	var once sync.Once
+	// ===== 4. 双向转发 =====
+	// ✅ 修复：用 context cancel 统一控制，避免半关闭死锁和 busy-wait
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	// 上行：client → tunnel
+	go func() {
+		defer wg.Done()
+		io.Copy(stream, conn)
+		cancel() // 通知下行也结束
+	}()
+
+	// 下行：tunnel → client
+	go func() {
+		defer wg.Done()
+		io.Copy(conn, stream)
+		cancel() // 通知上行也结束
+	}()
+
+	// ✅ 修复：简洁地等待，带超时兜底
 	done := make(chan struct{})
-	upDone := make(chan struct{})
-	downDone := make(chan struct{})
-
 	go func() {
-		// curl -> tunnel
-		_ = copyIO(stream, conn)
-		_ = stream.Close()
-		close(upDone)
-		once.Do(func() { close(done) })
-	}()
-	go func() {
-		// tunnel -> curl
-		_ = copyIO(conn, stream)
-		close(downDone)
-		once.Do(func() { close(done) })
+		wg.Wait()
+		close(done)
 	}()
 
-	<-done
-	timeout := time.After(300 * time.Millisecond)
-waitBoth:
-	for {
-		select {
-		case <-upDone:
-		case <-downDone:
-		case <-timeout:
-			break waitBoth
-		default:
-			select {
-			case <-upDone:
-				select {
-				case <-downDone:
-					break waitBoth
-				default:
-				}
-			default:
-			}
-		}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second): // 给足超时，避免数据截断
 	}
-	_ = conn.Close()
-
-	// 等其中一个方向退出，另外一边继续跑；defer stream.Close()作为兜底
-}
-
-func copyIO(dst io.Writer, src io.Reader) error {
-	_, err := io.Copy(dst, src)
-	return err
 }

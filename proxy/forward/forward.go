@@ -4,33 +4,48 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"sync"
 
 	"proxy/core"
 )
 
-// ServeProxy 启动本地 socks5 / connect 代理
-// 内部自动判断 transport 是否原生多路，决定是否包装 StreamMux
+// ProxyHandler 持有 transport 和可选的 mux，避免每连接重建
+type ProxyHandler struct {
+	tr  core.Transport
+	mu  sync.Mutex
+	mux *core.StreamMux // 非多路复用 transport 时惰性创建
+}
+
+func NewProxyHandler(tr core.Transport) *ProxyHandler {
+	return &ProxyHandler{tr: tr}
+}
+
+func (h *ProxyHandler) GetProxyStream(ctx context.Context) (net.Conn, error) {
+	if h.tr.Multiplexable() {
+		// 原生多路复用（QUIC/SSH/H2），直接开流
+		return h.tr.OpenStream(ctx)
+	}
+
+	// 非多路复用：惰性创建 mux，全局只创建一次
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.mux == nil {
+		h.mux = core.NewStreamMux(h.tr)
+		if err := h.mux.BindTransport(h.tr); err != nil {
+			return nil, err
+		}
+	}
+	return h.mux.OpenMuxStream()
+}
+
 func ServeProxy(proto string, tr core.Transport) (int, error) {
+	handler := NewProxyHandler(tr)
 	switch proto {
 	case "socks5":
-		return ServeSocks5(tr)
+		return ServeSocks5(handler)
 	case "connect":
-		return ServeConnect(tr)
+		return ServeConnect(handler)
 	default:
 		return 0, fmt.Errorf("unsupported proto %s", proto)
 	}
-}
-
-// GetProxyStream 【核心分支】
-func GetProxyStream(ctx context.Context, tr core.Transport) (net.Conn, error) {
-	if tr.Multiplexable() {
-		// 原生多路：SSH2 / QUIC / H2 CONNECT，直接开流，不走mux
-		return tr.OpenStream(ctx)
-	}
-	// POST Tunnel 单管道：必须套 StreamMux
-	mux := core.NewStreamMux(tr)
-	if err := mux.BindTransport(tr); err != nil {
-		return nil, err
-	}
-	return mux.OpenMuxStream()
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -12,6 +13,8 @@ import (
 
 type QUICTransport struct {
 	conn *quic.Conn
+	mu   sync.Mutex
+	mux  *StreamMux // 只创建一次，复用
 }
 
 func NewQUICClientTransport(addr string, tlsConf *tls.Config) (Transport, error) {
@@ -20,7 +23,6 @@ func NewQUICClientTransport(addr string, tlsConf *tls.Config) (Transport, error)
 			InsecureSkipVerify: true,
 		}
 	}
-	// 确保 quic-tunnel 在 NextProtos 里
 	has := false
 	for _, np := range tlsConf.NextProtos {
 		if np == "quic-tunnel" {
@@ -31,9 +33,6 @@ func NewQUICClientTransport(addr string, tlsConf *tls.Config) (Transport, error)
 	if !has {
 		tlsConf.NextProtos = append(tlsConf.NextProtos, "quic-tunnel")
 	}
-	if !tlsConf.InsecureSkipVerify {
-		tlsConf.InsecureSkipVerify = true
-	}
 
 	conn, err := quic.DialAddr(context.Background(), addr, tlsConf, nil)
 	if err != nil {
@@ -42,15 +41,31 @@ func NewQUICClientTransport(addr string, tlsConf *tls.Config) (Transport, error)
 	return &QUICTransport{conn: conn}, nil
 }
 
+// quicStreamConn 包装 QUIC Stream，正确实现 net.Conn
 type quicStreamConn struct {
 	stream *quic.Stream
+	conn   *quic.Conn // 持有底层 Conn 以获取地址信息
 }
 
-func (qc *quicStreamConn) Read(p []byte) (int, error)         { return qc.stream.Read(p) }
-func (qc *quicStreamConn) Write(p []byte) (int, error)        { return qc.stream.Write(p) }
-func (qc *quicStreamConn) Close() error                       { return qc.stream.Close() }
-func (qc *quicStreamConn) LocalAddr() net.Addr                { return nil }
-func (qc *quicStreamConn) RemoteAddr() net.Addr               { return nil }
+func (qc *quicStreamConn) Read(p []byte) (int, error)  { return qc.stream.Read(p) }
+func (qc *quicStreamConn) Write(p []byte) (int, error) { return qc.stream.Write(p) }
+func (qc *quicStreamConn) Close() error                { return qc.stream.Close() }
+
+// ✅ 修复：返回真实地址而非 nil
+func (qc *quicStreamConn) LocalAddr() net.Addr {
+	if qc.conn != nil {
+		return qc.conn.LocalAddr()
+	}
+	return &net.TCPAddr{}
+}
+
+func (qc *quicStreamConn) RemoteAddr() net.Addr {
+	if qc.conn != nil {
+		return qc.conn.RemoteAddr()
+	}
+	return &net.TCPAddr{}
+}
+
 func (qc *quicStreamConn) SetDeadline(t time.Time) error      { return qc.stream.SetDeadline(t) }
 func (qc *quicStreamConn) SetReadDeadline(t time.Time) error  { return qc.stream.SetReadDeadline(t) }
 func (qc *quicStreamConn) SetWriteDeadline(t time.Time) error { return qc.stream.SetWriteDeadline(t) }
@@ -60,7 +75,7 @@ func (q *QUICTransport) OpenStream(ctx context.Context) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &quicStreamConn{stream: s}, nil
+	return &quicStreamConn{stream: s, conn: q.conn}, nil
 }
 
 func (q *QUICTransport) AcceptStream(ctx context.Context) (net.Conn, error) {
