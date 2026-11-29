@@ -47,7 +47,12 @@ func NewQUICClientTransport(addr string, tlsConf *tls.Config) (Transport, error)
 func (q *QUICTransport) dial() error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	conn, err := quic.DialAddr(context.Background(), q.target, q.tlsConf, nil)
+
+	quicCfg := &quic.Config{
+		MaxIdleTimeout:  120 * time.Second,
+		KeepAlivePeriod: 15 * time.Second,
+	}
+	conn, err := quic.DialAddr(context.Background(), q.target, q.tlsConf, quicCfg)
 	if err != nil {
 		return err
 	}
