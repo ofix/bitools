@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -105,23 +104,6 @@ func simpleUnpack(b64Str string, out any) error {
 		return err
 	}
 	return json.Unmarshal(decodePayload(raw), out)
-}
-
-// setBroadcast 给UDPConn开启SO_BROADCAST
-func setBroadcast(conn *net.UDPConn, enable bool) error {
-	f, err := conn.File()
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	fd := int(f.Fd())
-	var v int
-	if enable {
-		v = 1
-	} else {
-		v = 0
-	}
-	return syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_BROADCAST, v)
 }
 
 // Announcer 广播发送端
