@@ -47,11 +47,30 @@ function layoutViews() {
     const [w, h] = mainWindow.getContentSize();
     const viewY = 140;
     const viewH = Math.max(100, h - viewY);
+    const active = tabs.find((t) => t.id === activeTabId);
+    if (active?.view) {
+        active.view.setBounds({ x: 0, y: viewY, width: w, height: viewH });
+    }
+}
+
+function setActiveTab(tabId) {
+    const tab = tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    activeTabId = tabId;
+    const [w, h] = mainWindow.getContentSize();
+    const viewY = 140;
+    const viewH = Math.max(100, h - viewY);
     for (const t of tabs) {
         if (t.view) {
-            t.view.setBounds({ x: 0, y: viewY, width: w, height: viewH });
+            if (t.id === tabId) {
+                t.view.setBounds({ x: 0, y: viewY, width: w, height: viewH });
+            } else {
+                t.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+            }
         }
     }
+    sendTabUpdate();
+    mainWindow.webContents.send("active-url", tab.url);
 }
 
 function createTab(url = "https://www.baidu.com") {
@@ -161,18 +180,6 @@ function createTab(url = "https://www.baidu.com") {
     setActiveTab(tabId);
     sendTabUpdate();
     return tabId;
-}
-
-function setActiveTab(tabId) {
-    const tab = tabs.find((t) => t.id === tabId);
-    if (!tab) return;
-    activeTabId = tabId;
-    for (const t of tabs) {
-        if (t.view) t.view.setVisible(t.id === tabId);
-    }
-    layoutViews();
-    sendTabUpdate();
-    mainWindow.webContents.send("active-url", tab.url);
 }
 
 function closeTab(tabId) {
