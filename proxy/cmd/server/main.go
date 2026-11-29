@@ -30,11 +30,22 @@ func main() {
 	}
 
 	// 启动组播公告
-	ann := core.NewAnnouncer(h2Addr, sshAddr, quicAddr)
-	if err := ann.Start(); err != nil {
+	annInfo := core.TunnelAnnounce{
+		HTTP2Addr: h2Addr,
+		SSH2Addr:  sshAddr,
+		QUICAddr:  quicAddr,
+		Version:   "v1",
+	}
+	ann, err := core.NewAnnouncer(annInfo)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create multicast announcer failed: %v\n", err)
+		return
+	}
+	if err = ann.Start(); err != nil {
 		fmt.Fprintf(os.Stderr, "start multicast announcer failed: %v\n", err)
 		return
 	}
+
 	fmt.Println("multicast announce running, interval 2s")
 
 	// 信号监听，优雅退出
