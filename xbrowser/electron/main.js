@@ -7,9 +7,11 @@ const {
     Menu,
     MenuItem,
     clipboard,
+    globalShortcut,
 } = require("electron");
 const { spawn } = require("child_process");
 const path = require("path");
+const fs = require("fs");
 
 let mainWindow = null;
 let tunnelProc = null;
@@ -17,9 +19,10 @@ let tunnelPort = null;
 
 // ========= 隧道配置 =========
 const TUNNEL_TRANSPORT = "quic"; // http2 / quic / ssh2
-const AUTO_DISCOVER = true; // true=组播自动发现（推荐）
+const AUTO_DISCOVER = true; // true=组播自动发现
 const PROTO_MODE = "socks5";
 const DISCOVER_TIMEOUT = 5;
+const CLIENT_EXE_NAME = "proxy.client.exe";
 // ============================
 
 const tabs = [];
@@ -114,7 +117,7 @@ function createTab(url = "https://www.baidu.com") {
         menu.append(
             new MenuItem({
                 label: "查看网页源码",
-                click: () => view.webContents.showDefinitionForSelection(),
+                click: () => view.webContents.openDevTools({ mode: "source" }),
             })
         );
         menu.append(
@@ -128,28 +131,28 @@ function createTab(url = "https://www.baidu.com") {
 
     view.webContents.on("page-title-updated", (evt, title) => {
         tab.title = title;
-        mainWindow.webContents.send("page-nav", { tabId, url: tab.url, title });
         sendTabUpdate();
+        mainWindow.webContents.send("page-nav", { tabId, url: tab.url, title });
     });
     view.webContents.on("did-navigate", (evt, newUrl) => {
         tab.url = newUrl;
+        sendTabUpdate();
         mainWindow.webContents.send("page-nav", {
             tabId,
             url: newUrl,
             title: tab.title,
         });
-        sendTabUpdate();
         if (activeTabId === tabId)
             mainWindow.webContents.send("active-url", newUrl);
     });
     view.webContents.on("did-navigate-in-page", (evt, newUrl) => {
         tab.url = newUrl;
+        sendTabUpdate();
         mainWindow.webContents.send("page-nav", {
             tabId,
             url: newUrl,
             title: tab.title,
         });
-        sendTabUpdate();
         if (activeTabId === tabId)
             mainWindow.webContents.send("active-url", newUrl);
     });
@@ -208,6 +211,7 @@ function sendTabUpdate() {
     );
 }
 
+// IPC 前端调用
 ipcMain.handle("new-tab", (_, url) =>
     createTab(url || "https://www.baidu.com")
 );
@@ -236,6 +240,29 @@ ipcMain.handle("toggle-devtools", () => {
     const t = getActiveTab();
     if (t) t.view.webContents.toggleDevTools();
 });
+ipcMain.handle("tunnel-restart", async () => {
+    await stopTunnel();
+    return await startTunnel();
+});
+ipcMain.handle("tunnel-stop", async () => {
+    await stopTunnel();
+    return true;
+});
+
+async function stopTunnel() {
+    return new Promise((resolve) => {
+        if (tunnelProc) {
+            tunnelProc.kill("SIGTERM");
+            tunnelProc.once("close", () => {
+                tunnelProc = null;
+                tunnelPort = null;
+                clearProxy().then(resolve);
+            });
+        } else {
+            resolve();
+        }
+    });
+}
 
 async function startTunnel() {
     return new Promise((resolve, reject) => {
@@ -250,61 +277,69 @@ async function startTunnel() {
             args.push("-discover=true");
             args.push("-discover-timeout", String(DISCOVER_TIMEOUT));
         } else {
-            // 保留这个分支，万一以后需要手动指定远端时用
             args.push("-server", "192.168.1.100:8443");
         }
-
+        const exePath = path.join(__dirname, CLIENT_EXE_NAME);
+        if (!fs.existsSync(exePath)) {
+            return reject(
+                new Error(`找不到 ${CLIENT_EXE_NAME}，放到和main.js同级`)
+            );
+        }
         console.log("tunnel args:", args);
 
-        tunnelProc = spawn(path.join(__dirname, "proxy.client.exe"), args, {
+        tunnelProc = spawn(exePath, args, {
             stdio: ["ignore", "pipe", "pipe"],
         });
         let gotPort = false;
         tunnelProc.stdout.on("data", (buf) => {
-            if (gotPort) return;
-            const str = buf.toString().trim();
-            const p = parseInt(str, 10);
-            if (!isNaN(p) && p > 1000 && p < 65535) {
+            const str = buf.toString();
+            console.log("[Tunnel stdout]", str);
+            // 约定Go客户端输出一行：LISTEN_PORT=56513
+            const match = str.match(/LISTEN_PORT=(\d+)/);
+            if (match && !gotPort) {
                 gotPort = true;
-                tunnelPort = p;
-                resolve(p);
+                tunnelPort = parseInt(match[1], 10);
+                resolve(tunnelPort);
             }
         });
         tunnelProc.stderr.on("data", (buf) =>
-            console.log(`[Tunnel Log] ${buf.toString()}`)
+            console.log(`[Tunnel Err] ${buf.toString()}`)
         );
-        tunnelProc.on("close", () => {
+        tunnelProc.on("close", (code) => {
+            console.log("tunnel exit code:", code);
             tunnelProc = null;
             tunnelPort = null;
             clearProxy();
-            mainWindow.webContents.send("tunnel-status", {
+            mainWindow?.webContents.send("tunnel-status", {
                 ok: false,
                 port: null,
             });
         });
-        tunnelProc.on("error", reject);
+        tunnelProc.on("error", (err) => {
+            console.error("spawn tunnel err", err);
+            reject(err);
+        });
     });
 }
+
 async function setProxy(port) {
     const ses = session.defaultSession;
     const proxyRule = `socks5://127.0.0.1:${port}`;
     await ses.setProxy({
         proxyRules: proxyRule,
-        proxyBypassRules: "<local>;127.0.0.1;192.168.0.0/16;10.0.0.0/8",
+        proxyBypassRules:
+            "<local>;127.0.0.1;localhost;192.168.0.0/16;10.0.0.0/8",
     });
-    ses.setHostResolverRules({
-        rules: "MAP * ~NOTFOUND , EXCLUDE localhost, EXCLUDE 127.0.0.1",
-    });
+    // 删掉劫持所有域名的 hostResolverRules！这个之前是大坑
     mainWindow.webContents.send("tunnel-status", { ok: true, port });
 }
 async function clearProxy() {
     const ses = session.defaultSession;
     await ses.setProxy({ proxyRules: "" });
-    ses.setHostResolverRules({ rules: "" });
 }
 
+// 快捷键
 app.on("ready", () => {
-    const { globalShortcut } = require("electron");
     globalShortcut.register("Ctrl+T", () => createTab());
     globalShortcut.register("Ctrl+W", () => {
         const active = tabs.find((t) => t.id === activeTabId);
@@ -322,7 +357,7 @@ app.on("ready", () => {
         if (t) t.view.webContents.toggleDevTools();
     });
 });
-app.on("will-quit", () => require("electron").globalShortcut.unregisterAll());
+app.on("will-quit", () => globalShortcut.unregisterAll());
 
 app.whenReady().then(async () => {
     createWindow();
@@ -332,8 +367,14 @@ app.whenReady().then(async () => {
         createTab("https://www.baidu.com");
     } catch (e) {
         console.error("隧道启动失败", e);
+        mainWindow.webContents.send("tunnel-status", {
+            ok: false,
+            port: null,
+            err: e.message,
+        });
     }
 });
+
 app.on("window-all-closed", () => {
     if (tunnelProc) tunnelProc.kill();
     app.quit();

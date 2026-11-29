@@ -70,7 +70,7 @@ func main() {
 				fmt.Fprintf(os.Stderr, "announce does not contain addr for transport [%s]\n", *transportName)
 				os.Exit(1)
 			}
-			fmt.Printf("✅ Found tunnel server: %s\n", targetAddr)
+			fmt.Printf("Found tunnel server: %s\n", targetAddr)
 		}
 	} else {
 		if *serverAddr == "" {
@@ -110,7 +110,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Printf("Local %s proxy listening on 127.0.0.1:%d\n", *proto, port)
+	fmt.Printf("LISTEN_PORT=%d\n", port)
 
 	// 永久阻塞
 	select {}
