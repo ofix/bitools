@@ -1,13 +1,11 @@
 package core
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/pem"
-	"fmt"
 	"math/big"
 	"net"
 	"time"
@@ -15,55 +13,47 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// GenTLSCert 生成自签TLS证书（内存，返回 tls.Certificate，给 http2 / quic 使用）
-func GenTLSCert() (tls.Certificate, error) {
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+// GenSelfSignedTLS 生成自签名TLS证书（QUIC/HTTP2用）
+func GenSelfSignedTLS() (tls.Certificate, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-
 	template := &x509.Certificate{
-		SerialNumber: serial,
+		SerialNumber: big.NewInt(1),
 		Subject: pkix.Name{
-			Organization: []string{"tunnel-auto"},
+			CommonName: "tunnel-proxy",
 		},
-		NotBefore:             time.Now(),
-		NotAfter:              time.Now().Add(365 * 24 * time.Hour), // 1年有效期
-		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		IPAddresses: []net.IP{
-			net.IPv4(127, 0, 0, 1),
-			net.IPv6loopback,
-		},
-		DNSNames: []string{"localhost"},
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+		NotBefore:   time.Now(),
+		NotAfter:    time.Now().Add(100 * 365 * 24 * time.Hour),
+		KeyUsage:    x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-
-	derBytes, err := x509.CreateCertificate(rand.Reader, template, template, &priv.PublicKey, priv)
+	// 注意：x509.CreateCertificate 需要的是 crypto.PrivateKey，ed25519 原始[]byte不行
+	// 改用 ed25519.PrivateKey 包装
+	sk := ed25519.PrivateKey(priv)
+	pk := ed25519.PublicKey(pub)
+	derBytes, err := x509.CreateCertificate(rand.Reader, template, template, pk, sk)
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
-	keyDER, err := x509.MarshalECPrivateKey(priv)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
-
-	return tls.X509KeyPair(certPEM, keyPEM)
+	return tls.Certificate{
+		Certificate: [][]byte{derBytes},
+		PrivateKey:  sk,
+	}, nil
 }
 
-// GenSSHHostKey 自动生成 ssh host key（ED25519）
-func GenSSHHostKey() (ssh.Signer, error) {
-	priv, err := ssh.GenerateKey(rand.Reader)
+// GenSSHHostSigner 生成SSH服务端host key signer
+func GenSSHHostSigner() (ssh.Signer, error) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	return ssh.NewSignerFromKey(priv)
+	sk := ed25519.PrivateKey(priv)
+	signer, err := ssh.NewSignerFromKey(sk)
+	if err != nil {
+		return nil, err
+	}
+	return signer, nil
 }

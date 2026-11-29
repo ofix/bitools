@@ -3,7 +3,7 @@ package core
 import (
 	"context"
 	"errors"
-	"fmt"
+	"io"
 	"sync"
 )
 
@@ -22,12 +22,10 @@ type muxStream struct {
 	closed bool
 }
 
-func NewStreamMux() *StreamMux {
-	ctx, cancel := context.WithCancel(context.Background())
+// core/mux.go
+func NewStreamMux(t Transport) *StreamMux {
 	return &StreamMux{
-		ctx:    ctx,
-		cancel: cancel,
-		streams: make(map[uint32]*muxStream),
+		transport: t,
 	}
 }
 
@@ -46,6 +44,10 @@ func (m *StreamMux) OpenMuxStream() (Stream, error) {
 		rxChan: make(chan []byte, 16),
 	}
 	m.streams[sid] = ms
+	if err := m.sendFrame(ms.id, FrameTypeSYN, nil); err != nil {
+		delete(m.streams, sid)
+		return nil, err
+	}
 	return &muxStreamWrapper{mux: m, inner: ms, id: sid}, nil
 }
 
@@ -55,44 +57,63 @@ func (m *StreamMux) recvLoop() {
 		if err != nil {
 			return
 		}
-		go m.handleStream(stream)
+		go m.handleTransportStream(stream)
 	}
 }
 
-func (m *StreamMux) handleStream(s Stream) {
+func (m *StreamMux) handleTransportStream(s Stream) {
 	defer s.Close()
 	for {
 		f, err := DecodeFrame(s)
 		if err != nil {
 			return
 		}
-		if len(f.Payload) < 4 {
-			continue
-		}
-		sid := binary.BigEndian.Uint32(f.Payload[:4])
 		m.mu.Lock()
-		ms, ok := m.streams[sid]
+		ms, ok := m.streams[f.SID]
 		m.mu.Unlock()
 		if !ok {
 			continue
 		}
-		select {
-		case ms.rxChan <- f.Payload[4:]:
-		default:
+
+		switch f.Type {
+		case FrameTypeDATA:
+			select {
+			case ms.rxChan <- f.Data:
+			default:
+			}
+		case FrameTypeFIN:
+			_ = m.closeStream(ms.id)
+			return
+		case FrameTypeSYN:
 		}
 	}
 }
 
-func (m *StreamMux) writeFrame(sid uint32, data []byte) error {
+func (m *StreamMux) sendFrame(sid uint32, typ uint8, data []byte) error {
 	stream, err := m.transport.OpenStream(m.ctx)
 	if err != nil {
 		return err
 	}
 	defer stream.Close()
-	buf := make([]byte, 4, 4+len(data))
-	binary.BigEndian.PutUint32(buf, sid)
-	buf = append(buf, data...)
-	return EncodeFrame(stream, &Frame{Payload: buf})
+	raw := EncodeFrame(&Frame{
+		Type: typ,
+		SID:  sid,
+		Data: data,
+	})
+	_, err = stream.Write(raw)
+	return err
+}
+
+func (m *StreamMux) closeStream(sid uint32) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ms, ok := m.streams[sid]
+	if !ok {
+		return nil
+	}
+	delete(m.streams, sid)
+	close(ms.rxChan)
+	return nil
 }
 
 type muxStreamWrapper struct {
@@ -107,7 +128,7 @@ func (w *muxStreamWrapper) Read(b []byte) (int, error) {
 		return 0, errors.New("mux closed")
 	case data, ok := <-w.inner.rxChan:
 		if !ok {
-			return 0, errors.New("stream closed")
+			return 0, io.EOF
 		}
 		copy(b, data)
 		return len(data), nil
@@ -115,14 +136,14 @@ func (w *muxStreamWrapper) Read(b []byte) (int, error) {
 }
 
 func (w *muxStreamWrapper) Write(b []byte) (int, error) {
-	err := w.mux.writeFrame(w.id, b)
-	return len(b), err
+	err := w.mux.sendFrame(w.id, FrameTypeDATA, b)
+	if err != nil {
+		return 0, err
+	}
+	return len(b), nil
 }
 
 func (w *muxStreamWrapper) Close() error {
-	w.mux.mu.Lock()
-	defer w.mux.mu.Unlock()
-	delete(w.mux.streams, w.id)
-	close(w.inner.rxChan)
-	return nil
+	_ = w.mux.sendFrame(w.id, FrameTypeFIN, nil)
+	return w.mux.closeStream(w.id)
 }

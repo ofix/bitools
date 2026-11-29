@@ -45,14 +45,13 @@ func main() {
 		os.Exit(0)
 	}()
 
-	var err error
 	switch *transportName {
 	case "http2":
 		if !*autoCert {
 			fmt.Fprintf(os.Stderr, "http2 requires auto-cert=true for auto generation\n")
 			return
 		}
-		cert, err := core.GenTLSCert()
+		cert, err := core.GenSelfSignedTLS()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "gen tls cert failed: %v\n", err)
 			return
@@ -61,7 +60,7 @@ func main() {
 		fmt.Println("http2 server exit:", err)
 
 	case "ssh2":
-		signer, err := core.GenSSHHostKey()
+		signer, err := core.GenSSHHostSigner()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "gen ssh host key failed: %v\n", err)
 			return
@@ -70,14 +69,23 @@ func main() {
 		fmt.Println("ssh2 server exit:", err)
 
 	case "quic":
-		cert, err := core.GenTLSCert()
+		if !*autoCert {
+			fmt.Fprintf(os.Stderr, "quic requires auto-cert=true for auto generation\n")
+			return
+		}
+		cert, err := core.GenSelfSignedTLS()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "gen tls cert failed: %v\n", err)
 			return
 		}
 		err = core.ServeQUIC(*listen, cert)
 		fmt.Println("quic server exit:", err)
+
+	default:
+		fmt.Fprintf(os.Stderr, "unknown transport %s\n", *transportName)
+		return
 	}
+
 	// 隧道退出时也要停公告器
 	ann.Stop()
 }

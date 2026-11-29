@@ -3,11 +3,12 @@ package core
 import (
 	"context"
 	"crypto/tls"
+
 	"github.com/quic-go/quic-go"
 )
 
 type QUICTransport struct {
-	conn quic.Connection
+	conn *quic.Conn
 }
 
 func NewQUICTransport(addr string) (*QUICTransport, error) {
@@ -27,9 +28,10 @@ func (q *QUICTransport) OpenStream(ctx context.Context) (Stream, error) {
 	return &quicStream{s: s}, nil
 }
 func (q *QUICTransport) AcceptStream(ctx context.Context) (Stream, error) { return nil, nil }
-func (q *QUICTransport) Close() error { return q.conn.CloseWithError(0, "") }
+func (q *QUICTransport) Close() error                                     { return q.conn.CloseWithError(0, "") }
 
-type quicStream struct{ s quic.Stream }
+type quicStream struct{ s *quic.Stream }
+
 func (q *quicStream) Read(b []byte) (int, error)  { return q.s.Read(b) }
 func (q *quicStream) Write(b []byte) (int, error) { return q.s.Write(b) }
 func (q *quicStream) Close() error                { return q.s.Close() }

@@ -3,16 +3,17 @@ package core
 import (
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net"
 	"sync"
 	"time"
+
+	"golang.org/x/net/ipv4"
 )
 
 const (
 	multicastAddr = "239.255.0.1:10086"
-	xorKey        = []byte("proxyserver007") // 两端必须一致
-	shiftBits     = 3                      // 循环移位位数
+	xorKey        = "proxyserver007"
+	shiftBits     = 3
 )
 
 type TunnelAnnounce struct {
@@ -56,7 +57,6 @@ func decodePayload(scr []byte) []byte {
 	return out
 }
 
-// simplePack json -> 两层混淆 -> base64
 // 原始JSON字节 → rotL(3) → 循环异或 → base64 → 发UDP组播
 func simplePack(v any) (string, error) {
 	raw, err := json.Marshal(v)
@@ -67,7 +67,6 @@ func simplePack(v any) (string, error) {
 	return base64.StdEncoding.EncodeToString(scrambled), nil
 }
 
-// simpleUnpack base64 -> 两层反混淆 -> json
 // base64解码 → 循环异或 → rotR(3) → 原始JSON字节
 func simpleUnpack(b64Str string, out any) error {
 	scrambled, err := base64.StdEncoding.DecodeString(b64Str)
@@ -132,7 +131,7 @@ func (a *Announcer) Stop() {
 }
 
 type Finder struct {
-	conn *net.UDPConn
+	conn *ipv4.PacketConn
 }
 
 func NewFinder() (*Finder, error) {
@@ -140,23 +139,39 @@ func NewFinder() (*Finder, error) {
 	if err != nil {
 		return nil, err
 	}
-	l, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: addr.Port})
+	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: addr.Port})
 	if err != nil {
 		return nil, err
 	}
-	if err := l.SetReadBuffer(2048); err != nil {
+	if err := udpConn.SetReadBuffer(2048); err != nil {
+		_ = udpConn.Close()
 		return nil, err
 	}
-	if err := l.JoinGroup(net.Interface{}, addr); err != nil {
+
+	packetConn := ipv4.NewPacketConn(udpConn)
+
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		_ = udpConn.Close()
 		return nil, err
 	}
-	return &Finder{conn: l}, nil
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		err = packetConn.JoinGroup(&iface, addr)
+		if err != nil {
+			continue
+		}
+	}
+
+	return &Finder{conn: packetConn}, nil
 }
 
 func (f *Finder) WaitAnnounce() (*TunnelAnnounce, error) {
 	buf := make([]byte, 1024)
 	for {
-		n, _, err := f.conn.ReadFromUDP(buf)
+		n, _, _, err := f.conn.ReadFrom(buf)
 		if err != nil {
 			return nil, err
 		}
@@ -170,5 +185,7 @@ func (f *Finder) WaitAnnounce() (*TunnelAnnounce, error) {
 }
 
 func (f *Finder) Close() {
-	_ = f.conn.Close()
+	if f.conn != nil {
+		_ = f.conn.Close()
+	}
 }

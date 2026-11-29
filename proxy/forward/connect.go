@@ -1,6 +1,7 @@
 package forward
 
 import (
+	"io"
 	"net"
 	"proxy/core"
 )
@@ -19,8 +20,12 @@ func ServeConnect(mux *core.StreamMux) (int, error) {
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				stream, _ := mux.OpenMuxStream()
+				stream, err := mux.OpenMuxStream()
+				if err != nil {
+					return
+				}
 				defer stream.Close()
+
 				go copyIO(stream, c)
 				copyIO(c, stream)
 			}(conn)
@@ -29,13 +34,7 @@ func ServeConnect(mux *core.StreamMux) (int, error) {
 	return port, nil
 }
 
-func copyIO(dst, src net.Conn) {
-	buf := make([]byte, 4096)
-	for {
-		n, err := src.Read(buf)
-		if err != nil {
-			return
-		}
-		_, _ = dst.Write(buf[:n])
-	}
+func copyIO(dst io.Writer, src io.Reader) error {
+	_, err := io.Copy(dst, src)
+	return err
 }

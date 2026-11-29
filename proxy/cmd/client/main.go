@@ -7,24 +7,24 @@ import (
 	"time"
 
 	"proxy/core"
+	"proxy/forward"
 )
 
 func main() {
 	proto := flag.String("proto", "socks5", "socks5 / connect")
-	serverAddr := flag.String("server", "", "remote server addr, leave empty when -discover=true")
+	serverAddr := flag.String("server", "", "remote tunnel server address, empty when -discover=true")
 	transportName := flag.String("transport", "http2", "http2 / ssh2 / quic")
-	discover := flag.Bool("discover", false, "auto discover server via multicast")
-	discoverTimeout := flag.Int("discover-timeout", 5, "discover timeout seconds")
+	discover := flag.Bool("discover", false, "auto discover tunnel server via multicast")
+	discoverTimeout := flag.Int("discover-timeout", 5, "multicast discover timeout(seconds)")
 
-	// ssh 参数
+	// ssh 连接参数
 	sshUser := flag.String("ssh-user", "", "ssh username")
-	sshKeyPath := flag.String("ssh-key", "", "ssh private key path")
+	sshKeyPath := flag.String("ssh-key", "", "ssh private key file path")
 	sshPass := flag.String("ssh-pass", "", "ssh password")
 
 	flag.Parse()
 
 	var targetAddr string
-
 	if *discover {
 		fmt.Printf("Start multicast discover, timeout: %d s\n", *discoverTimeout)
 		finder, err := core.NewFinder()
@@ -48,13 +48,12 @@ func main() {
 
 		select {
 		case <-time.After(time.Duration(*discoverTimeout) * time.Second):
-			fmt.Fprintf(os.Stderr, "Discover timeout, no server found\n")
+			fmt.Fprintf(os.Stderr, "Discover timeout, no tunnel server found\n")
 			os.Exit(1)
 		case err := <-errCh:
 			fmt.Fprintf(os.Stderr, "Discover error: %v\n", err)
 			os.Exit(1)
 		case ann := <-annCh:
-			// 根据所选transport取对应地址
 			switch *transportName {
 			case "http2":
 				targetAddr = ann.HTTP2Addr
@@ -74,10 +73,10 @@ func main() {
 			os.Exit(1)
 		}
 		targetAddr = *serverAddr
-		fmt.Printf("Use manual server addr: %s\n", targetAddr)
+		fmt.Printf("Use manual tunnel server addr: %s\n", targetAddr)
 	}
 
-	// 建立隧道 transport
+	// 建立底层隧道 transport
 	var t core.Transport
 	var err error
 	switch *transportName {
@@ -92,18 +91,19 @@ func main() {
 		os.Exit(1)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Create transport failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Create tunnel transport failed: %v\n", err)
 		os.Exit(1)
 	}
 
-	// 启动本地代理（socks5 / connect）
-	port, err := core.ServeProxy(*proto, t)
+	// 多路复用器，客户端侧使用
+	mux := core.NewStreamMux(t)
+	port, err := forward.ServeProxy(*proto, mux)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Start local proxy failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Start local %s proxy failed: %v\n", *proto, err)
 		os.Exit(1)
 	}
-	fmt.Printf("Local %s proxy listening on :%d\n", *proto, port)
+	fmt.Printf("Local %s proxy listening on 127.0.0.1:%d\n", *proto, port)
 
-	// 阻塞
+	// 永久阻塞
 	select {}
 }

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"crypto/tls"
+
 	"github.com/quic-go/quic-go"
 )
 
@@ -17,7 +18,7 @@ func ServeQUIC(listen string, cert tls.Certificate) error {
 		if err != nil {
 			continue
 		}
-		go func(c quic.Connection) {
+		go func(c *quic.Conn) {
 			for {
 				s, err := c.AcceptStream(context.Background())
 				if err != nil {
@@ -30,7 +31,11 @@ func ServeQUIC(listen string, cert tls.Certificate) error {
 						if err != nil {
 							return
 						}
-						_ = EncodeFrame(st, f)
+						raw := EncodeFrame(f)
+						_, err = st.Write(raw)
+						if err != nil {
+							return
+						}
 					}
 				}(stream)
 			}

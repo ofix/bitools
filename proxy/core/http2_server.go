@@ -2,7 +2,8 @@ package core
 
 import (
 	"net/http"
-	"tls"
+	"crypto/tls"
+	"io"
 )
 
 func ServeHTTP2(listen string, cert tls.Certificate) error {
@@ -23,7 +24,11 @@ func ServeHTTP2(listen string, cert tls.Certificate) error {
 			if err != nil {
 				return
 			}
-			_ = EncodeFrame(rw, f)
+			raw := EncodeFrame(f) // ✅ 只传Frame，拿到二进制
+			_, err = rw.Write(raw)
+			if err != nil {
+				return
+			}
 			fl.Flush()
 		}
 	})
