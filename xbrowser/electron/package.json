@@ -1,5 +1,5 @@
 {
-    "name": "tunnel-browser",
+    "name": "xbrowser",
     "version": "1.0.0",
     "main": "main.js",
     "scripts": {
@@ -11,8 +11,8 @@
         "electron-builder": "^25.0.0"
     },
     "build": {
-        "appId": "com.tunnel.browser",
-        "productName": "TunnelBrowser",
+        "appId": "com.xbrowser",
+        "productName": "xBrowser",
         "directories": {
             "output": "dist"
         },
@@ -34,8 +34,7 @@
                         "x64"
                     ]
                 }
-            ],
-            "icon": "build/icon.ico"
+            ]
         },
         "nsis": {
             "oneClick": false,

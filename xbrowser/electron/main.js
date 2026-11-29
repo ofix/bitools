@@ -264,6 +264,14 @@ async function stopTunnel() {
     });
 }
 
+function getTunnelExePath() {
+    if (app.isPackaged) {
+        return path.join(process.resourcesPath, "proxy.client.exe");
+    } else {
+        return path.join(__dirname, "proxy.client.exe");
+    }
+}
+
 async function startTunnel() {
     return new Promise((resolve, reject) => {
         if (tunnelProc) {
@@ -279,13 +287,13 @@ async function startTunnel() {
         } else {
             args.push("-server", "192.168.1.100:8443");
         }
-        const exePath = path.join(__dirname, CLIENT_EXE_NAME);
+        const exePath = getTunnelExePath();
         if (!fs.existsSync(exePath)) {
             return reject(
-                new Error(`找不到 ${CLIENT_EXE_NAME}，放到和main.js同级`)
+                new Error(`找不到 proxy.client.exe，路径：${exePath}`)
             );
         }
-        console.log("tunnel args:", args);
+        console.log("tunnel exe:", exePath, "args:", args);
 
         tunnelProc = spawn(exePath, args, {
             stdio: ["ignore", "pipe", "pipe"],
@@ -294,7 +302,6 @@ async function startTunnel() {
         tunnelProc.stdout.on("data", (buf) => {
             const str = buf.toString();
             console.log("[Tunnel stdout]", str);
-            // 约定Go客户端输出一行：LISTEN_PORT=56513
             const match = str.match(/LISTEN_PORT=(\d+)/);
             if (match && !gotPort) {
                 gotPort = true;
