@@ -232,6 +232,8 @@ type Finder struct {
 	conn      *net.UDPConn
 	lastPkt   map[string]time.Time
 	onReceive func(TunnelAnnounce)
+	waitCh    chan TunnelAnnounce
+	errCh     chan error
 }
 
 func NewFinder(onReceive func(TunnelAnnounce)) (*Finder, error) {
@@ -244,9 +246,21 @@ func NewFinder(onReceive func(TunnelAnnounce)) (*Finder, error) {
 		conn:      conn,
 		lastPkt:   make(map[string]time.Time),
 		onReceive: onReceive,
+		waitCh:    make(chan TunnelAnnounce, 1),
+		errCh:     make(chan error, 1),
 	}
 	go f.recvLoop()
 	return f, nil
+}
+
+// WaitAnnounce 返回指针，兼容需要 *TunnelAnnounce 的调用
+func (f *Finder) WaitAnnounce() (*TunnelAnnounce, error) {
+	select {
+	case pkt := <-f.waitCh:
+		return &pkt, nil
+	case err := <-f.errCh:
+		return nil, err
+	}
 }
 
 func (f *Finder) recvLoop() {
@@ -254,6 +268,11 @@ func (f *Finder) recvLoop() {
 	for {
 		n, _, err := f.conn.ReadFromUDP(buf)
 		if err != nil {
+			select {
+			case f.errCh <- err:
+			default:
+			}
+			close(f.waitCh)
 			return
 		}
 		b64Str := string(buf[:n])
@@ -276,6 +295,11 @@ func (f *Finder) recvLoop() {
 			}
 		}
 		f.mu.Unlock()
+
+		select {
+		case f.waitCh <- pkt:
+		default:
+		}
 		if f.onReceive != nil {
 			f.onReceive(pkt)
 		}

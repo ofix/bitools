@@ -28,7 +28,7 @@ func main() {
 	var targetAddr string
 	if *discover {
 		fmt.Printf("Start multicast discover, timeout: %d s\n", *discoverTimeout)
-		finder, err := core.NewFinder()
+		finder, err := core.NewFinder(nil)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Create finder failed: %v\n", err)
 			os.Exit(1)
