@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"time"
@@ -73,6 +74,7 @@ func (qc *quicStreamConn) SetWriteDeadline(t time.Time) error { return qc.stream
 func (q *QUICTransport) OpenStream(ctx context.Context) (net.Conn, error) {
 	s, err := q.conn.OpenStreamSync(ctx)
 	if err != nil {
+		fmt.Printf("[quic] OpenStreamSync err: %v\n", err)
 		return nil, err
 	}
 	return &quicStreamConn{stream: s, conn: q.conn}, nil

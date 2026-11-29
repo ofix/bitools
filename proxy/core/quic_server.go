@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"sync"
+	"time"
 
 	"github.com/quic-go/quic-go"
 )
@@ -15,7 +15,6 @@ import (
 func handleTunnelStream(st io.ReadWriteCloser) {
 	fmt.Println("[stream] new tunnel stream")
 
-	// 读取目标地址
 	var lenBuf [2]byte
 	_, err := io.ReadFull(st, lenBuf[:])
 	if err != nil {
@@ -41,36 +40,42 @@ func handleTunnelStream(st io.ReadWriteCloser) {
 		fmt.Printf("[stream] dial %s err: %v\n", target, err)
 		return
 	}
-	defer remote.Close()
 	fmt.Printf("[stream] dial ok: %s\n", target)
+	defer remote.Close()
 
-	// ✅ 修复：任一方向结束后立即关闭两端，避免死锁
-	var once sync.Once
-	closeAll := func() {
-		once.Do(func() {
-			st.Close()
-			remote.Close()
-		})
+	downCh := make(chan struct{})
+	upCh := make(chan struct{})
+
+	// 上行：stream -> remote（客户端发往网站）
+	go func() {
+		_, _ = io.Copy(remote, st)
+		if tc, ok := remote.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		close(upCh)
+	}()
+
+	// 下行：remote -> stream（网站发往客户端）
+	go func() {
+		_, _ = io.Copy(st, remote)
+		close(downCh)
+	}()
+
+	select {
+	case <-downCh:
+		// 网站先发完，给TLS close_notify留 500ms 窗口
+		t := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-upCh:
+			t.Stop()
+		case <-t.C:
+		}
+	case <-upCh:
+		// 客户端先停止发送，等待网站下行自然结束
+		<-downCh
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	// 上行：stream → remote
-	go func() {
-		defer wg.Done()
-		io.Copy(remote, st)
-		closeAll() // 上行结束，关闭两端
-	}()
-
-	// 下行：remote → stream
-	go func() {
-		defer wg.Done()
-		io.Copy(st, remote)
-		closeAll() // 下行结束，关闭两端
-	}()
-
-	wg.Wait()
+	_ = st.Close()
 	fmt.Println("[stream] tunnel closed")
 }
 

@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"sync"
-	"time"
 )
 
 func ServeSocks5(handler *ProxyHandler) (int, error) {
@@ -32,7 +31,7 @@ func ServeSocks5(handler *ProxyHandler) (int, error) {
 
 func handleSocks(conn net.Conn, handler *ProxyHandler) {
 	defer conn.Close()
-	buf := make([]byte, 512) // 留足空间
+	buf := make([]byte, 512)
 
 	// ===== 1. 版本协商 =====
 	n, err := io.ReadFull(conn, buf[:2])
@@ -40,9 +39,8 @@ func handleSocks(conn net.Conn, handler *ProxyHandler) {
 		return
 	}
 	methodCnt := int(buf[1])
-	// ✅ 修复：拒绝 methodCnt == 0
 	if methodCnt == 0 {
-		conn.Write([]byte{0x05, 0xFF}) // 无可用方法
+		conn.Write([]byte{0x05, 0xFF})
 		return
 	}
 	if methodCnt > len(buf) {
@@ -52,7 +50,6 @@ func handleSocks(conn net.Conn, handler *ProxyHandler) {
 	if err != nil {
 		return
 	}
-	// 选择 "无需认证"
 	_, _ = conn.Write([]byte{0x05, 0x00})
 
 	// ===== 2. 请求头 =====
@@ -63,8 +60,7 @@ func handleSocks(conn net.Conn, handler *ProxyHandler) {
 	if buf[0] != 0x05 {
 		return
 	}
-	if buf[1] != 0x01 { // 仅支持 CONNECT
-		// command not supported
+	if buf[1] != 0x01 {
 		_, _ = conn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
@@ -121,7 +117,6 @@ func handleSocks(conn net.Conn, handler *ProxyHandler) {
 		target = net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port))
 
 	default:
-		// address type not supported
 		_, _ = conn.Write([]byte{0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
@@ -133,17 +128,18 @@ func handleSocks(conn net.Conn, handler *ProxyHandler) {
 		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
-	defer stream.Close()
+	// ❗❗ 删除这里的 defer stream.Close()
 
-	// 发送目标地址：2字节大端长度 + 地址字符串
 	raw := []byte(target)
 	if len(raw) > 65535 {
+		_ = stream.Close()
 		return
 	}
 	var lenBuf [2]byte
 	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(raw)))
 	_, err = stream.Write(append(lenBuf[:], raw...))
 	if err != nil {
+		_ = stream.Close()
 		return
 	}
 
@@ -151,9 +147,12 @@ func handleSocks(conn net.Conn, handler *ProxyHandler) {
 	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 
 	// ===== 4. 双向转发 =====
-	// ✅ 修复：用 context cancel 统一控制，避免半关闭死锁和 busy-wait
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var once sync.Once
+	closeStream := func() {
+		once.Do(func() {
+			_ = stream.Close()
+		})
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -162,25 +161,15 @@ func handleSocks(conn net.Conn, handler *ProxyHandler) {
 	go func() {
 		defer wg.Done()
 		io.Copy(stream, conn)
-		cancel() // 通知下行也结束
+		closeStream()
 	}()
 
 	// 下行：tunnel → client
 	go func() {
 		defer wg.Done()
 		io.Copy(conn, stream)
-		cancel() // 通知上行也结束
+		closeStream()
 	}()
 
-	// ✅ 修复：简洁地等待，带超时兜底
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second): // 给足超时，避免数据截断
-	}
+	wg.Wait()
 }
