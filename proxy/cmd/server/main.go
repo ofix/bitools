@@ -12,31 +12,24 @@ import (
 
 func main() {
 	transportName := flag.String("transport", "http2", "http2 / ssh2 / quic")
-	listen := flag.String("listen", "0.0.0.0:8443", "listen addr")
+	port := flag.String("port", "8443", "listen port")
 	autoCert := flag.Bool("auto-cert", true, "auto generate tls cert/ssh hostkey (memory, no file)")
-	// 和客户端对应：true=H2 CONNECT原生多路；false=POST tunnel + mux
 	h2ConnectMode := flag.Bool("h2-connect", true, "http2: use H2 CONNECT native multiplex")
 	flag.Parse()
 
-	// 填充公告信息：只填当前启动的这个transport的地址
-	var h2Addr, sshAddr, quicAddr string
+	listenAddr := "0.0.0.0:" + *port
+
+	var h2Port, sshPort, quicPort string
 	switch *transportName {
 	case "http2":
-		h2Addr = *listen
+		h2Port = *port
 	case "ssh2":
-		sshAddr = *listen
+		sshPort = *port
 	case "quic":
-		quicAddr = *listen
+		quicPort = *port
 	}
 
-	// 启动组播公告
-	annInfo := core.TunnelAnnounce{
-		HTTP2Addr: h2Addr,
-		SSH2Addr:  sshAddr,
-		QUICAddr:  quicAddr,
-		Version:   "v1",
-	}
-	ann, err := core.NewAnnouncer(annInfo)
+	ann, err := core.NewAnnouncer(h2Port, sshPort, quicPort)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "create multicast announcer failed: %v\n", err)
 		return
@@ -48,7 +41,6 @@ func main() {
 
 	fmt.Println("multicast announce running, interval 2s")
 
-	// 信号监听，优雅退出
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
@@ -69,7 +61,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "gen tls cert failed: %v\n", err)
 			return
 		}
-		svr := core.NewHTTP2Server(*listen, *h2ConnectMode)
+		svr := core.NewHTTP2Server(listenAddr, *h2ConnectMode)
 		err = svr.ServeTLS(cert)
 		fmt.Println("http2 server exit:", err)
 
@@ -79,7 +71,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "gen ssh host key failed: %v\n", err)
 			return
 		}
-		err = core.NewSSH2Server(*listen, signer)
+		err = core.NewSSH2Server(listenAddr, signer)
 		fmt.Println("ssh2 server exit:", err)
 
 	case "quic":
@@ -92,7 +84,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "gen tls cert failed: %v\n", err)
 			return
 		}
-		err = core.NewQUICServer(*listen, cert)
+		err = core.NewQUICServer(listenAddr, cert)
 		fmt.Println("quic server exit:", err)
 
 	default:

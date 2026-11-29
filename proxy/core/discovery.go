@@ -24,14 +24,104 @@ type TunnelAnnounce struct {
 	Version   string `json:"ver"`
 }
 
-// NewAnnouncerSimple 兼容旧调用风格
-func NewAnnouncerSimple(h2, ssh, quic string) (*Announcer, error) {
-	return NewAnnouncer(TunnelAnnounce{
-		HTTP2Addr: h2,
-		SSH2Addr:  ssh,
-		QUICAddr:  quic,
-		Version:   "v1",
-	})
+// senderEntry 单网卡广播实例，绑定网卡IP对应的公告信息
+type senderEntry struct {
+	conn   *net.UDPConn
+	bcast  *net.UDPAddr
+	ifName string
+	info   TunnelAnnounce // 当前网卡IP生成的公告
+}
+
+// Announcer 广播发送端
+type Announcer struct {
+	mu      sync.Mutex
+	running bool
+	senders []*senderEntry
+}
+
+// NewAnnouncerSimple 兼容旧调用风格，传入三个端口，自动填充网卡IP
+// 示例：NewAnnouncerSimple("8080", "22", "8443")
+func NewAnnouncerSimple(h2Port, sshPort, quicPort string) (*Announcer, error) {
+	return NewAnnouncer(h2Port, sshPort, quicPort)
+}
+
+// NewAnnouncer 传入端口，自动遍历私网网卡，每个网卡生成对应公告
+func NewAnnouncer(h2Port, sshPort, quicPort string) (*Announcer, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var senders []*senderEntry
+
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		// 跳过苹果虚拟网卡、隧道网卡
+		switch ifc.Name {
+		case "awdl0", "llw0", "utun0", "utun1", "utun2", "utun3":
+			continue
+		}
+
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := ipnet.IP.To4()
+			if ip == nil || !IsPrivateIPv4(ip) {
+				continue
+			}
+			bcastIP := CalcBroadcast(ipnet)
+			bcastAddr := &net.UDPAddr{IP: bcastIP, Port: port}
+			srcAddr := &net.UDPAddr{IP: ip, Port: 0}
+
+			conn, err := net.DialUDP("udp4", srcAddr, bcastAddr)
+			if err != nil {
+				fmt.Printf("skip %s, dial err: %v\n", ifc.Name, err)
+				continue
+			}
+			if err = setBroadcast(conn, true); err != nil {
+				fmt.Printf("%s set broadcast failed: %v\n", ifc.Name, err)
+				_ = conn.Close()
+				continue
+			}
+
+			// ✅ 关键：用当前网卡IP拼接端口，不再写死0.0.0.0
+			var h2Addr, sshAddr, quicAddr string
+			if h2Port != "" {
+				h2Addr = net.JoinHostPort(ip.String(), h2Port)
+			}
+			if sshPort != "" {
+				sshAddr = net.JoinHostPort(ip.String(), sshPort)
+			}
+			if quicPort != "" {
+				quicAddr = net.JoinHostPort(ip.String(), quicPort)
+			}
+			annInfo := TunnelAnnounce{
+				HTTP2Addr: h2Addr,
+				SSH2Addr:  sshAddr,
+				QUICAddr:  quicAddr,
+				Version:   "v1",
+			}
+			senders = append(senders, &senderEntry{
+				conn:   conn,
+				bcast:  bcastAddr,
+				ifName: ifc.Name,
+				info:   annInfo,
+			})
+			fmt.Printf("✅ 网卡 %s 已接入，IP=%s，广播地址：%s\n", ifc.Name, ip.String(), bcastAddr.String())
+			break
+		}
+	}
+	if len(senders) == 0 {
+		return nil, fmt.Errorf("no valid private interface for broadcast")
+	}
+	return &Announcer{senders: senders}, nil
 }
 
 // IsPrivateIPv4 RFC1918私网地址判断
@@ -106,80 +196,6 @@ func simpleUnpack(b64Str string, out any) error {
 	return json.Unmarshal(decodePayload(raw), out)
 }
 
-// Announcer 广播发送端
-type Announcer struct {
-	mu      sync.Mutex
-	info    TunnelAnnounce
-	running bool
-	senders []struct {
-		conn   *net.UDPConn
-		bcast  *net.UDPAddr
-		ifName string
-	}
-}
-
-func NewAnnouncer(info TunnelAnnounce) (*Announcer, error) {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil, err
-	}
-	var senders []struct {
-		conn   *net.UDPConn
-		bcast  *net.UDPAddr
-		ifName string
-	}
-
-	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		switch ifc.Name {
-		case "awdl0", "llw0", "utun0", "utun1", "utun2", "utun3":
-			continue
-		}
-
-		addrs, err := ifc.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipnet, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip := ipnet.IP.To4()
-			if ip == nil || !IsPrivateIPv4(ip) {
-				continue
-			}
-			bcastIP := CalcBroadcast(ipnet)
-			bcastAddr := &net.UDPAddr{IP: bcastIP, Port: port}
-			srcAddr := &net.UDPAddr{IP: ip, Port: 0}
-			conn, err := net.DialUDP("udp4", srcAddr, bcastAddr)
-			if err != nil {
-				fmt.Printf("skip %s, dial err: %v\n", ifc.Name, err)
-				continue
-			}
-			// 替换原来不存在的 SetBroadcast
-			if err = setBroadcast(conn, true); err != nil {
-				fmt.Printf("%s set broadcast failed: %v\n", ifc.Name, err)
-				_ = conn.Close()
-				continue
-			}
-			senders = append(senders, struct {
-				conn   *net.UDPConn
-				bcast  *net.UDPAddr
-				ifName string
-			}{conn: conn, bcast: bcastAddr, ifName: ifc.Name})
-			fmt.Printf("✅ 网卡 %s 已接入，广播地址：%s\n", ifc.Name, bcastAddr.String())
-			break
-		}
-	}
-	if len(senders) == 0 {
-		return nil, fmt.Errorf("no valid private interface for broadcast")
-	}
-	return &Announcer{info: info, senders: senders}, nil
-}
-
 func (a *Announcer) Start() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -193,24 +209,43 @@ func (a *Announcer) Start() error {
 
 func (a *Announcer) loop() {
 	sendOnce := func() {
-		payload, err := simplePack(a.info)
-		if err != nil {
-			return
-		}
-		data := []byte(payload)
 		a.mu.Lock()
-		defer a.mu.Unlock()
-		for _, s := range a.senders {
-			_, err := s.conn.Write(data)
+		list := make([]*senderEntry, len(a.senders))
+		copy(list, a.senders)
+		a.mu.Unlock()
+
+		for _, s := range list {
+			payload, err := simplePack(s.info)
+			if err != nil {
+				fmt.Printf("pack %s info err: %v\n", s.ifName, err)
+				continue
+			}
+			data := []byte(payload)
+			_, err = s.conn.Write(data)
 			if err != nil {
 				fmt.Printf("send to %s(%s) err: %v\n", s.ifName, s.bcast, err)
+			} else {
+				rawJson, err := json.Marshal(s.info)
+				if err != nil {
+					fmt.Printf("marshal json err: %v\n", err)
+					return
+				}
+				fmt.Printf("[DEBUG] 明文JSON: %s\n", rawJson)
+				fmt.Printf("send data: %s\n", data)
 			}
 		}
 	}
+
 	sendOnce()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	for a.running {
+	for {
+		a.mu.Lock()
+		running := a.running
+		a.mu.Unlock()
+		if !running {
+			break
+		}
 		<-ticker.C
 		sendOnce()
 	}

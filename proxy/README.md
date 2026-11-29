@@ -10,15 +10,15 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o bin/proxy.c
 
 # http2 隧道
 
-./proxy.server -transport http2 -listen 0.0.0.0:8443
+./proxy.server -transport http2 -port 8443
 
 # quic 隧道
 
-./proxy.server -transport quic -listen 0.0.0.0:8443
+./proxy.server -transport quic -port 8888
 
 # ssh2 隧道
 
-./proxy.server -transport ssh2 -listen 0.0.0.0:2222
+./proxy.server -transport ssh2 -port 22
 
 Windows client：
 
