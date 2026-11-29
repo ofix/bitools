@@ -224,14 +224,6 @@ func (a *Announcer) loop() {
 			_, err = s.conn.Write(data)
 			if err != nil {
 				fmt.Printf("send to %s(%s) err: %v\n", s.ifName, s.bcast, err)
-			} else {
-				rawJson, err := json.Marshal(s.info)
-				if err != nil {
-					fmt.Printf("marshal json err: %v\n", err)
-					return
-				}
-				fmt.Printf("[DEBUG] 明文JSON: %s\n", rawJson)
-				fmt.Printf("send data: %s\n", data)
 			}
 		}
 	}

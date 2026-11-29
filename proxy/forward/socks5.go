@@ -110,22 +110,41 @@ func handleSocks(conn net.Conn, tr core.Transport) {
 	// ✅ 关键：把 target 发给隧道服务端，服务端去拨号
 	// 简易协议：先写 2字节大端长度 + 目标字符串
 	raw := []byte(target)
+	var pkt []byte
 	var lenBuf [2]byte
 	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(raw)))
-	_, err = stream.Write(lenBuf[:])
-	if err != nil {
-		return
-	}
-	_, err = stream.Write(raw)
+	pkt = append(lenBuf[:], raw...)
+	_, err = stream.Write(pkt)
 	if err != nil {
 		return
 	}
 
 	// 回复socks5成功
+	// 回复socks5成功
 	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 
-	go copyIO(stream, conn)
-	copyIO(conn, stream)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		_ = copyIO(stream, conn)
+		_ = stream.Close()
+		close(done)
+	}()
+	go func() {
+		_ = copyIO(conn, stream)
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		close(done)
+	}()
+
+	// 任意一边结束，就退出等待，不再死等另一侧
+	<-done
+	// 等其中一个方向退出，另外一边继续跑；defer stream.Close()作为兜底
 }
 
 func copyIO(dst io.Writer, src io.Reader) error {
