@@ -106,9 +106,10 @@ func main() {
 	// 交给 forward 层：自动判断 Multiplexable，false 自动包装 StreamMux
 	port, err := forward.ServeProxy(*proto, t)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Start local %s proxy failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Start local %s proxy failed: %v\n", *proto, err)
 		os.Exit(1)
 	}
+
 	fmt.Printf("Local %s proxy listening on 127.0.0.1:%d\n", *proto, port)
 
 	// 永久阻塞
