@@ -120,29 +120,22 @@ func handleSocks(conn net.Conn, tr core.Transport) {
 	}
 
 	// 回复socks5成功
-	// 回复socks5成功
 	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 
 	done := make(chan struct{})
 	go func() {
-		select {
-		case <-done:
-			return
-		default:
-		}
+		// curl -> tunnel 上行
 		_ = copyIO(stream, conn)
-		_ = stream.Close()
+		_ = stream.Close() // 只关闭隧道的写方向，告诉服务端我方不再发送
 		close(done)
 	}()
 	go func() {
+		// tunnel -> curl 下行
 		_ = copyIO(conn, stream)
-		if tc, ok := conn.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
-		}
+		// ❗ 删掉：不要对 conn 调用 CloseWrite()，不要主动给curl发FIN
 		close(done)
 	}()
 
-	// 任意一边结束，就退出等待，不再死等另一侧
 	<-done
 	// 等其中一个方向退出，另外一边继续跑；defer stream.Close()作为兜底
 }
