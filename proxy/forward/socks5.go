@@ -112,10 +112,9 @@ func handleSocks(conn net.Conn, tr core.Transport) {
 	// ✅ 关键：把 target 发给隧道服务端，服务端去拨号
 	// 简易协议：先写 2字节大端长度 + 目标字符串
 	raw := []byte(target)
-	var pkt []byte
 	var lenBuf [2]byte
 	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(raw)))
-	pkt = append(lenBuf[:], raw...)
+	pkt := append(lenBuf[:], raw...)
 	_, err = stream.Write(pkt)
 	if err != nil {
 		return
@@ -126,22 +125,52 @@ func handleSocks(conn net.Conn, tr core.Transport) {
 
 	var once sync.Once
 	done := make(chan struct{})
+	// 两个标记，记录两条copy是否完成
+	upDone := make(chan struct{})
+	downDone := make(chan struct{})
 
 	go func() {
 		// curl -> tunnel 上行
 		_ = copyIO(stream, conn)
 		_ = stream.Close()
+		close(upDone)
 		once.Do(func() { close(done) })
 	}()
 	go func() {
 		// tunnel -> curl 下行
 		_ = copyIO(conn, stream)
+		close(downDone)
 		once.Do(func() { close(done) })
 	}()
 
+	// 等待第一个EOF到达
 	<-done
-	// 关键：一侧结束之后，再多等一小段时间，留给TLS收尾
-	time.Sleep(200 * time.Millisecond)
+
+	// 兜底超时：最多再等 300ms，给另一侧收尾
+	timeout := time.After(300 * time.Millisecond)
+waitBoth:
+	for {
+		select {
+		case <-upDone:
+		case <-downDone:
+		case <-timeout:
+			break waitBoth
+		default:
+			// 两个都完成就退出循环
+			select {
+			case <-upDone:
+				select {
+				case <-downDone:
+					break waitBoth
+				default:
+				}
+			default:
+			}
+		}
+	}
+
+	// 两个方向都跑完 / 超时到点，再关闭本地socks连接
+	_ = conn.Close()
 
 	// 等其中一个方向退出，另外一边继续跑；defer stream.Close()作为兜底
 }
