@@ -3,6 +3,9 @@ package core
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"net"
+	"time"
 
 	"github.com/quic-go/quic-go"
 )
@@ -11,8 +14,13 @@ type QUICTransport struct {
 	conn *quic.Conn
 }
 
-func NewQUICTransport(addr string) (*QUICTransport, error) {
-	tlsConf := &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"quic-tunnel"}}
+func NewQUICClientTransport(addr string, tlsConf *tls.Config) (Transport, error) {
+	if tlsConf == nil {
+		tlsConf = &tls.Config{
+			InsecureSkipVerify: true,
+			NextProtos:         []string{"quic-tunnel"},
+		}
+	}
 	conn, err := quic.DialAddr(context.Background(), addr, tlsConf, nil)
 	if err != nil {
 		return nil, err
@@ -20,18 +28,33 @@ func NewQUICTransport(addr string) (*QUICTransport, error) {
 	return &QUICTransport{conn: conn}, nil
 }
 
-func (q *QUICTransport) OpenStream(ctx context.Context) (Stream, error) {
+type quicStreamConn struct {
+	stream *quic.Stream
+}
+
+func (qc *quicStreamConn) Read(p []byte) (int, error)         { return qc.stream.Read(p) }
+func (qc *quicStreamConn) Write(p []byte) (int, error)        { return qc.stream.Write(p) }
+func (qc *quicStreamConn) Close() error                       { return qc.stream.Close() }
+func (qc *quicStreamConn) LocalAddr() net.Addr                { return nil }
+func (qc *quicStreamConn) RemoteAddr() net.Addr               { return nil }
+func (qc *quicStreamConn) SetDeadline(t time.Time) error      { return qc.stream.SetDeadline(t) }
+func (qc *quicStreamConn) SetReadDeadline(t time.Time) error  { return qc.stream.SetReadDeadline(t) }
+func (qc *quicStreamConn) SetWriteDeadline(t time.Time) error { return qc.stream.SetWriteDeadline(t) }
+
+func (q *QUICTransport) OpenStream(ctx context.Context) (net.Conn, error) {
 	s, err := q.conn.OpenStreamSync(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &quicStream{s: s}, nil
+	return &quicStreamConn{stream: s}, nil
 }
-func (q *QUICTransport) AcceptStream(ctx context.Context) (Stream, error) { return nil, nil }
-func (q *QUICTransport) Close() error                                     { return q.conn.CloseWithError(0, "") }
 
-type quicStream struct{ s *quic.Stream }
+func (q *QUICTransport) AcceptStream(ctx context.Context) (net.Conn, error) {
+	return nil, errors.New("quic client cannot accept stream")
+}
 
-func (q *quicStream) Read(b []byte) (int, error)  { return q.s.Read(b) }
-func (q *quicStream) Write(b []byte) (int, error) { return q.s.Write(b) }
-func (q *quicStream) Close() error                { return q.s.Close() }
+func (q *QUICTransport) Multiplexable() bool { return true }
+
+func (q *QUICTransport) Close() error {
+	return q.conn.CloseWithError(0, "")
+}

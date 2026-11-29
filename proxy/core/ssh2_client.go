@@ -2,7 +2,11 @@ package core
 
 import (
 	"context"
+	"errors"
+	"net"
 	"os"
+	"time"
+
 	"golang.org/x/crypto/ssh"
 )
 
@@ -10,18 +14,29 @@ type SSH2Transport struct {
 	client *ssh.Client
 }
 
-func NewSSH2Transport(addr, user, keyPath, pass string) (*SSH2Transport, error) {
+// ✅ 修正函数名：不是QUIC！并且返回 Transport, error
+func NewSSH2ClientTransport(addr, user, keyPath, pass string) (Transport, error) {
 	var auth []ssh.AuthMethod
 	if keyPath != "" {
-		// load private key
-		b, _ := os.ReadFile(keyPath)
-		signer, _ := ssh.ParsePrivateKey(b)
+		b, err := os.ReadFile(keyPath)
+		if err != nil {
+			return nil, err
+		}
+		signer, err := ssh.ParsePrivateKey(b)
+		if err != nil {
+			return nil, err
+		}
 		auth = append(auth, ssh.PublicKeys(signer))
 	}
 	if pass != "" {
 		auth = append(auth, ssh.Password(pass))
 	}
-	conf := &ssh.ClientConfig{User: user, Auth: auth, HostKeyCallback: ssh.InsecureIgnoreHostKey()}
+
+	conf := &ssh.ClientConfig{
+		User:            user,
+		Auth:            auth,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+	}
 	cli, err := ssh.Dial("tcp", addr, conf)
 	if err != nil {
 		return nil, err
@@ -29,18 +44,40 @@ func NewSSH2Transport(addr, user, keyPath, pass string) (*SSH2Transport, error) 
 	return &SSH2Transport{client: cli}, nil
 }
 
-func (s *SSH2Transport) OpenStream(ctx context.Context) (Stream, error) {
+// sshChannelConn：把 ssh.Channel 包装成 net.Conn
+type sshChannelConn struct {
+	ch ssh.Channel
+}
+
+func (sc *sshChannelConn) Read(p []byte) (int, error)         { return sc.ch.Read(p) }
+func (sc *sshChannelConn) Write(p []byte) (int, error)        { return sc.ch.Write(p) }
+func (sc *sshChannelConn) Close() error                       { return sc.ch.Close() }
+func (sc *sshChannelConn) LocalAddr() net.Addr                { return nil }
+func (sc *sshChannelConn) RemoteAddr() net.Addr               { return nil }
+func (sc *sshChannelConn) SetDeadline(t time.Time) error      { return nil }
+func (sc *sshChannelConn) SetReadDeadline(t time.Time) error  { return nil }
+func (sc *sshChannelConn) SetWriteDeadline(t time.Time) error { return nil }
+
+// ✅ OpenStream 返回 net.Conn
+func (s *SSH2Transport) OpenStream(ctx context.Context) (net.Conn, error) {
 	ch, req, err := s.client.OpenChannel("tunnel", nil)
 	if err != nil {
 		return nil, err
 	}
-	go func() { <-req }()
-	return &sshStream{ch: ch}, nil
+	go func() {
+		for range req {
+		}
+	}()
+	return &sshChannelConn{ch: ch}, nil
 }
-func (s *SSH2Transport) AcceptStream(ctx context.Context) (Stream, error) { return nil, nil }
-func (s *SSH2Transport) Close() error { return s.client.Close() }
 
-type sshStream struct{ ch ssh.Channel }
-func (s *sshStream) Read(b []byte) (int, error)  { return s.ch.Read(b) }
-func (s *sshStream) Write(b []byte) (int, error) { return s.ch.Write(b) }
-func (s *sshStream) Close() error                { return s.ch.Close() }
+// ✅ AcceptStream 返回 net.Conn
+func (s *SSH2Transport) AcceptStream(ctx context.Context) (net.Conn, error) {
+	return nil, errors.New("ssh client cannot accept stream")
+}
+
+func (s *SSH2Transport) Multiplexable() bool { return true }
+
+func (s *SSH2Transport) Close() error {
+	return s.client.Close()
+}

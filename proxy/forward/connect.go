@@ -1,17 +1,18 @@
 package forward
 
 import (
-	"io"
+	"context"
 	"net"
 	"proxy/core"
 )
 
-func ServeConnect(mux *core.StreamMux) (int, error) {
+func ServeConnect(tr core.Transport) (int, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return 0, err
 	}
 	port := l.Addr().(*net.TCPAddr).Port
+
 	go func() {
 		for {
 			conn, err := l.Accept()
@@ -20,7 +21,8 @@ func ServeConnect(mux *core.StreamMux) (int, error) {
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				stream, err := mux.OpenMuxStream()
+				ctx := context.Background()
+				stream, err := GetProxyStream(ctx, tr)
 				if err != nil {
 					return
 				}
@@ -32,9 +34,4 @@ func ServeConnect(mux *core.StreamMux) (int, error) {
 		}
 	}()
 	return port, nil
-}
-
-func copyIO(dst io.Writer, src io.Reader) error {
-	_, err := io.Copy(dst, src)
-	return err
 }

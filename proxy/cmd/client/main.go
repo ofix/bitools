@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"os"
@@ -65,6 +66,10 @@ func main() {
 				fmt.Fprintf(os.Stderr, "unknown transport: %s\n", *transportName)
 				os.Exit(1)
 			}
+			if targetAddr == "" {
+				fmt.Fprintf(os.Stderr, "announce does not contain addr for transport [%s]\n", *transportName)
+				os.Exit(1)
+			}
 			fmt.Printf("✅ Found tunnel server: %s\n", targetAddr)
 		}
 	} else {
@@ -81,11 +86,14 @@ func main() {
 	var err error
 	switch *transportName {
 	case "http2":
-		t, err = core.NewHTTP2Transport(targetAddr)
+		// 标准库 tls.Config，移除不存在的 core.TLSConfig
+		tlsCfg := &tls.Config{InsecureSkipVerify: true}
+		t, err = core.NewHTTP2ClientTransport(targetAddr, true, tlsCfg)
 	case "ssh2":
-		t, err = core.NewSSH2Transport(targetAddr, *sshUser, *sshKeyPath, *sshPass)
+		t, err = core.NewSSH2ClientTransport(targetAddr, *sshUser, *sshKeyPath, *sshPass)
 	case "quic":
-		t, err = core.NewQUICTransport(targetAddr)
+		tlsCfg := &tls.Config{InsecureSkipVerify: true}
+		t, err = core.NewQUICClientTransport(targetAddr, tlsCfg)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown transport %s\n", *transportName)
 		os.Exit(1)
@@ -95,11 +103,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 多路复用器，客户端侧使用
-	mux := core.NewStreamMux(t)
-	port, err := forward.ServeProxy(*proto, mux)
+	// 交给 forward 层：自动判断 Multiplexable，false 自动包装 StreamMux
+	port, err := forward.ServeProxy(*proto, t)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Start local %s proxy failed: %v\n", *proto, err)
+		fmt.Fprintf(os.Stderr, "Start local %s proxy failed: %v\n", err)
 		os.Exit(1)
 	}
 	fmt.Printf("Local %s proxy listening on 127.0.0.1:%d\n", *proto, port)

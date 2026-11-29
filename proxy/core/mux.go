@@ -4,67 +4,66 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"sync"
+	"time"
 )
 
+// StreamMux 单管道帧多路复用器
+// 仅用于 Multiplexable=false 的隧道（POST /tunnel）
 type StreamMux struct {
 	transport Transport
 	ctx       context.Context
 	cancel    context.CancelFunc
+	conn      net.Conn // 唯一底层承载连接
 	streams   map[uint32]*muxStream
 	mu        sync.Mutex
 	nextID    uint32
 }
 
 type muxStream struct {
-	id     uint32
-	rxChan chan []byte
-	closed bool
+	id      uint32
+	readBuf []byte
+	cond    *sync.Cond
+	closed  bool
 }
 
-// core/mux.go
+type muxStreamWrapper struct {
+	mux   *StreamMux
+	inner *muxStream
+}
+
 func NewStreamMux(t Transport) *StreamMux {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &StreamMux{
 		transport: t,
+		ctx:       ctx,
+		cancel:    cancel,
+		streams:   make(map[uint32]*muxStream),
 	}
 }
 
-func (m *StreamMux) BindTransport(t Transport) {
-	m.transport = t
-	go m.recvLoop()
-}
-
-func (m *StreamMux) OpenMuxStream() (Stream, error) {
+func (m *StreamMux) BindTransport(t Transport) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	sid := m.nextID
-	m.nextID++
-	ms := &muxStream{
-		id:     sid,
-		rxChan: make(chan []byte, 16),
+	m.transport = t
+	m.mu.Unlock()
+
+	c, err := t.OpenStream(m.ctx)
+	if err != nil {
+		return err
 	}
-	m.streams[sid] = ms
-	if err := m.sendFrame(ms.id, FrameTypeSYN, nil); err != nil {
-		delete(m.streams, sid)
-		return nil, err
-	}
-	return &muxStreamWrapper{mux: m, inner: ms, id: sid}, nil
+	m.mu.Lock()
+	m.conn = c
+	m.mu.Unlock()
+
+	go m.recvLoop()
+	return nil
 }
 
 func (m *StreamMux) recvLoop() {
+	defer m.Close()
 	for {
-		stream, err := m.transport.AcceptStream(m.ctx)
-		if err != nil {
-			return
-		}
-		go m.handleTransportStream(stream)
-	}
-}
-
-func (m *StreamMux) handleTransportStream(s Stream) {
-	defer s.Close()
-	for {
-		f, err := DecodeFrame(s)
+		f, err := DecodeFrame(m.conn)
 		if err != nil {
 			return
 		}
@@ -76,67 +75,109 @@ func (m *StreamMux) handleTransportStream(s Stream) {
 		}
 
 		switch f.Type {
-		case FrameTypeDATA:
-			select {
-			case ms.rxChan <- f.Data:
-			default:
-			}
-		case FrameTypeFIN:
-			_ = m.closeStream(ms.id)
-			return
-		case FrameTypeSYN:
+		case FrameDATA:
+			ms.cond.L.Lock()
+			ms.readBuf = append(ms.readBuf, f.Data...)
+			ms.cond.L.Unlock()
+			ms.cond.Signal()
+		case FrameFIN:
+			_ = m.closeStream(f.SID)
+		case FrameSYN:
+			// 对端主动建流，按需扩展
 		}
 	}
 }
 
-func (m *StreamMux) sendFrame(sid uint32, typ uint8, data []byte) error {
-	stream, err := m.transport.OpenStream(m.ctx)
-	if err != nil {
-		return err
+func (m *StreamMux) OpenMuxStream() (net.Conn, error) {
+	m.mu.Lock()
+	sid := m.nextID
+	m.nextID++
+	ms := &muxStream{
+		id:     sid,
+		cond:   sync.NewCond(&sync.Mutex{}),
+		closed: false,
 	}
-	defer stream.Close()
+	m.streams[sid] = ms
+	m.mu.Unlock()
+
+	if err := m.sendFrame(FrameSYN, sid, nil); err != nil {
+		m.mu.Lock()
+		delete(m.streams, sid)
+		m.mu.Unlock()
+		return nil, err
+	}
+	return &muxStreamWrapper{mux: m, inner: ms}, nil
+}
+
+func (m *StreamMux) sendFrame(typ uint8, sid uint32, data []byte) error {
+	m.mu.Lock()
+	c := m.conn
+	m.mu.Unlock()
+	if c == nil {
+		return errors.New("mux conn not ready")
+	}
 	raw := EncodeFrame(&Frame{
 		Type: typ,
 		SID:  sid,
 		Data: data,
 	})
-	_, err = stream.Write(raw)
+	_, err := c.Write(raw)
 	return err
 }
 
 func (m *StreamMux) closeStream(sid uint32) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	ms, ok := m.streams[sid]
 	if !ok {
+		m.mu.Unlock()
 		return nil
 	}
 	delete(m.streams, sid)
-	close(ms.rxChan)
+	m.mu.Unlock()
+
+	ms.cond.L.Lock()
+	ms.closed = true
+	ms.cond.L.Unlock()
+	ms.cond.Signal()
 	return nil
 }
 
-type muxStreamWrapper struct {
-	mux   *StreamMux
-	inner *muxStream
-	id    uint32
+func (m *StreamMux) Close() error {
+	m.cancel()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.conn != nil {
+		_ = m.conn.Close()
+	}
+	for _, s := range m.streams {
+		s.cond.L.Lock()
+		s.closed = true
+		s.cond.L.Unlock()
+		s.cond.Signal()
+	}
+	m.streams = make(map[uint32]*muxStream)
+	return nil
 }
 
+// muxStreamWrapper 实现 net.Conn
 func (w *muxStreamWrapper) Read(b []byte) (int, error) {
-	select {
-	case <-w.mux.ctx.Done():
-		return 0, errors.New("mux closed")
-	case data, ok := <-w.inner.rxChan:
-		if !ok {
-			return 0, io.EOF
-		}
-		copy(b, data)
-		return len(data), nil
+	ms := w.inner
+	ms.cond.L.Lock()
+	defer ms.cond.L.Unlock()
+
+	for len(ms.readBuf) == 0 && !ms.closed {
+		ms.cond.Wait()
 	}
+	if ms.closed && len(ms.readBuf) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(b, ms.readBuf)
+	ms.readBuf = ms.readBuf[n:]
+	return n, nil
 }
 
 func (w *muxStreamWrapper) Write(b []byte) (int, error) {
-	err := w.mux.sendFrame(w.id, FrameTypeDATA, b)
+	err := w.mux.sendFrame(FrameDATA, w.inner.id, b)
 	if err != nil {
 		return 0, err
 	}
@@ -144,6 +185,22 @@ func (w *muxStreamWrapper) Write(b []byte) (int, error) {
 }
 
 func (w *muxStreamWrapper) Close() error {
-	_ = w.mux.sendFrame(w.id, FrameTypeFIN, nil)
-	return w.mux.closeStream(w.id)
+	_ = w.mux.sendFrame(FrameFIN, w.inner.id, nil)
+	return w.mux.closeStream(w.inner.id)
+}
+
+func (w *muxStreamWrapper) LocalAddr() net.Addr {
+	return nil
+}
+func (w *muxStreamWrapper) RemoteAddr() net.Addr {
+	return nil
+}
+func (w *muxStreamWrapper) SetDeadline(t time.Time) error {
+	return nil
+}
+func (w *muxStreamWrapper) SetReadDeadline(t time.Time) error {
+	return nil
+}
+func (w *muxStreamWrapper) SetWriteDeadline(t time.Time) error {
+	return nil
 }

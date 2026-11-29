@@ -2,14 +2,18 @@ package core
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 )
 
 const (
-	FrameTypeSYN  = 0x01
-	FrameTypeDATA = 0x02
-	FrameTypeFIN  = 0x03
+	FrameSYN  uint8 = 0x01
+	FrameDATA uint8 = 0x02
+	FrameFIN  uint8 = 0x03
 )
+
+var ErrInvalidFrameType = errors.New("invalid frame type")
+var ErrFrameTooLarge = errors.New("frame data too large")
 
 type Frame struct {
 	Type uint8
@@ -18,12 +22,11 @@ type Frame struct {
 }
 
 func EncodeFrame(f *Frame) []byte {
-	buf := make([]byte, 1+4+4+len(f.Data))
-	buf[0] = f.Type
-	binary.BigEndian.PutUint32(buf[1:5], f.SID)
-	binary.BigEndian.PutUint32(buf[5:9], uint32(len(f.Data)))
-	copy(buf[9:], f.Data)
-	return buf
+	header := make([]byte, 9)
+	header[0] = f.Type
+	binary.BigEndian.PutUint32(header[1:5], f.SID)
+	binary.BigEndian.PutUint32(header[5:9], uint32(len(f.Data)))
+	return append(header, f.Data...)
 }
 
 func DecodeFrame(r io.Reader) (*Frame, error) {
@@ -31,15 +34,30 @@ func DecodeFrame(r io.Reader) (*Frame, error) {
 	if _, err := io.ReadFull(r, header); err != nil {
 		return nil, err
 	}
+
 	typ := header[0]
+	switch typ {
+	case FrameSYN, FrameDATA, FrameFIN:
+	default:
+		return nil, ErrInvalidFrameType
+	}
+
 	sid := binary.BigEndian.Uint32(header[1:5])
 	dataLen := binary.BigEndian.Uint32(header[5:9])
-	data := make([]byte, dataLen)
+
+	const maxFrameSize = 4 * 1024 * 1024
+	if dataLen > maxFrameSize {
+		return nil, ErrFrameTooLarge
+	}
+
+	var data []byte
 	if dataLen > 0 {
+		data = make([]byte, dataLen)
 		if _, err := io.ReadFull(r, data); err != nil {
 			return nil, err
 		}
 	}
+
 	return &Frame{
 		Type: typ,
 		SID:  sid,

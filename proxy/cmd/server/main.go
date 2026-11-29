@@ -14,6 +14,8 @@ func main() {
 	transportName := flag.String("transport", "http2", "http2 / ssh2 / quic")
 	listen := flag.String("listen", "0.0.0.0:8443", "listen addr")
 	autoCert := flag.Bool("auto-cert", true, "auto generate tls cert/ssh hostkey (memory, no file)")
+	// 和客户端对应：true=H2 CONNECT原生多路；false=POST tunnel + mux
+	h2ConnectMode := flag.Bool("h2-connect", true, "http2: use H2 CONNECT native multiplex")
 	flag.Parse()
 
 	// 填充公告信息：只填当前启动的这个transport的地址
@@ -56,7 +58,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "gen tls cert failed: %v\n", err)
 			return
 		}
-		err = core.ServeHTTP2(*listen, cert)
+		svr := core.NewHTTP2Server(*listen, *h2ConnectMode)
+		err = svr.ServeTLS(cert)
 		fmt.Println("http2 server exit:", err)
 
 	case "ssh2":
@@ -65,7 +68,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "gen ssh host key failed: %v\n", err)
 			return
 		}
-		err = core.ServeSSH2(*listen, signer)
+		err = core.NewSSH2Server(*listen, signer)
 		fmt.Println("ssh2 server exit:", err)
 
 	case "quic":
@@ -78,7 +81,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "gen tls cert failed: %v\n", err)
 			return
 		}
-		err = core.ServeQUIC(*listen, cert)
+		err = core.NewQUICServer(*listen, cert)
 		fmt.Println("quic server exit:", err)
 
 	default:
@@ -86,6 +89,5 @@ func main() {
 		return
 	}
 
-	// 隧道退出时也要停公告器
 	ann.Stop()
 }

@@ -1,17 +1,16 @@
 package core
 
-import "context"
+import (
+	"context"
+	"net"
+)
 
-// Transport 底层通道抽象
+// Transport
+// Multiplexable=true  -> SSH / QUIC / H2 CONNECT 原生多路，直接返回net.Conn，不走mux
+// Multiplexable=false -> HTTP2 POST /tunnel 单管道，交给 mux.go 的 StreamMux
 type Transport interface {
-	OpenStream(ctx context.Context) (Stream, error)
-	AcceptStream(ctx context.Context) (Stream, error)
-	Close() error
-}
-
-// Stream 单条双向流抽象
-type Stream interface {
-	Read(b []byte) (int, error)
-	Write(b []byte) (int, error)
+	Multiplexable() bool
+	OpenStream(ctx context.Context) (net.Conn, error)
+	AcceptStream(ctx context.Context) (net.Conn, error)
 	Close() error
 }
