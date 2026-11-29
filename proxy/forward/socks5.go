@@ -8,6 +8,7 @@ import (
 	"net"
 	"proxy/core"
 	"sync"
+	"time"
 )
 
 func ServeSocks5(tr core.Transport) (int, error) {
@@ -130,19 +131,17 @@ func handleSocks(conn net.Conn, tr core.Transport) {
 		// curl -> tunnel 上行
 		_ = copyIO(stream, conn)
 		_ = stream.Close()
-		once.Do(func() {
-			close(done)
-		})
+		once.Do(func() { close(done) })
 	}()
 	go func() {
 		// tunnel -> curl 下行
 		_ = copyIO(conn, stream)
-		once.Do(func() {
-			close(done)
-		})
+		once.Do(func() { close(done) })
 	}()
 
 	<-done
+	// 关键：一侧结束之后，再多等一小段时间，留给TLS收尾
+	time.Sleep(200 * time.Millisecond)
 
 	// 等其中一个方向退出，另外一边继续跑；defer stream.Close()作为兜底
 }
