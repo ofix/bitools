@@ -2,6 +2,8 @@
 
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o bin/proxy.server ./cmd/server
 
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o bin/test ./cmd/test
+
 # Windows amd64 客户端
 
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o bin/proxy.client.exe ./cmd/client

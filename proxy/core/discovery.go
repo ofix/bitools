@@ -6,19 +6,18 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"syscall"
 	"time"
-
-	"golang.org/x/net/ipv4"
 )
 
 const (
-	multicastAddr   = "239.255.0.1:10086"
+	port            = 10086
 	xorKey          = "proxyserver007"
 	shiftBits       = 3
-	dupFilterWindow = 1500 * time.Millisecond // 去重窗口
+	dupFilterWindow = 1500 * time.Millisecond
 )
 
-// TunnelAnnounce 公告报文
+// TunnelAnnounce 广播报文结构体
 type TunnelAnnounce struct {
 	HTTP2Addr string `json:"h2"`
 	SSH2Addr  string `json:"ssh"`
@@ -26,7 +25,17 @@ type TunnelAnnounce struct {
 	Version   string `json:"ver"`
 }
 
-// IsPrivateIPv4 RFC1918 私网判断：10/8,172.16-31/12,192.168/16
+// NewAnnouncerSimple 兼容旧调用风格
+func NewAnnouncerSimple(h2, ssh, quic string) (*Announcer, error) {
+	return NewAnnouncer(TunnelAnnounce{
+		HTTP2Addr: h2,
+		SSH2Addr:  ssh,
+		QUICAddr:  quic,
+		Version:   "v1",
+	})
+}
+
+// IsPrivateIPv4 RFC1918私网地址判断
 func IsPrivateIPv4(ip net.IP) bool {
 	ip = ip.To4()
 	if ip == nil {
@@ -44,19 +53,26 @@ func IsPrivateIPv4(ip net.IP) bool {
 	return false
 }
 
-// rotL 单字节循环左移
-func rotL(b byte, n int) byte {
-	n = n & 7
-	return (b << n) | (b >> (8 - n))
+// CalcBroadcast 计算子网广播地址
+func CalcBroadcast(n *net.IPNet) net.IP {
+	ip := n.IP.To4()
+	mask := n.Mask
+	bcast := make(net.IP, 4)
+	for i := 0; i < 4; i++ {
+		bcast[i] = ip[i] | ^mask[i]
+	}
+	return bcast
 }
 
-// rotR 单字节循环右移
+func rotL(b byte, n int) byte {
+	n &= 7
+	return (b << n) | (b >> (8 - n))
+}
 func rotR(b byte, n int) byte {
-	n = n & 7
+	n &= 7
 	return (b >> n) | (b << (8 - n))
 }
 
-// encodePayload 加密：原始 -> rotL -> 逐字节异或
 func encodePayload(raw []byte) []byte {
 	out := make([]byte, len(raw))
 	for i := 0; i < len(raw); i++ {
@@ -66,8 +82,6 @@ func encodePayload(raw []byte) []byte {
 	}
 	return out
 }
-
-// decodePayload 解密：异或还原 -> rotR
 func decodePayload(scr []byte) []byte {
 	out := make([]byte, len(scr))
 	for i := 0; i < len(scr); i++ {
@@ -78,53 +92,65 @@ func decodePayload(scr []byte) []byte {
 	return out
 }
 
-// simplePack 打包：json -> 混淆 -> base64
 func simplePack(v any) (string, error) {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return "", err
 	}
-	scrambled := encodePayload(raw)
-	return base64.StdEncoding.EncodeToString(scrambled), nil
+	return base64.StdEncoding.EncodeToString(encodePayload(raw)), nil
 }
-
-// simpleUnpack 解包：base64 -> 混淆还原 -> json
 func simpleUnpack(b64Str string, out any) error {
-	scrambled, err := base64.StdEncoding.DecodeString(b64Str)
+	raw, err := base64.StdEncoding.DecodeString(b64Str)
 	if err != nil {
 		return err
 	}
-	plain := decodePayload(scrambled)
-	return json.Unmarshal(plain, out)
+	return json.Unmarshal(decodePayload(raw), out)
 }
 
-// Announcer 公告广播器：多网卡私网全部发组播
+// setBroadcast 给UDPConn开启SO_BROADCAST
+func setBroadcast(conn *net.UDPConn, enable bool) error {
+	f, err := conn.File()
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fd := int(f.Fd())
+	var v int
+	if enable {
+		v = 1
+	} else {
+		v = 0
+	}
+	return syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_BROADCAST, v)
+}
+
+// Announcer 广播发送端
 type Announcer struct {
 	mu      sync.Mutex
 	info    TunnelAnnounce
 	running bool
-	conns   []*net.UDPConn
+	senders []struct {
+		conn   *net.UDPConn
+		bcast  *net.UDPAddr
+		ifName string
+	}
 }
 
-// NewAnnouncer 构造，自动遍历所有合法私网网卡，每个网卡独立UDP连接
 func NewAnnouncer(info TunnelAnnounce) (*Announcer, error) {
-	mcastDst, err := net.ResolveUDPAddr("udp", multicastAddr)
-	if err != nil {
-		return nil, err
-	}
-
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil, err
 	}
+	var senders []struct {
+		conn   *net.UDPConn
+		bcast  *net.UDPAddr
+		ifName string
+	}
 
-	var conns []*net.UDPConn
 	for _, ifc := range ifaces {
-		// 跳过 down、回环
 		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		// 跳过苹果私有、VPN隧道类网卡
 		switch ifc.Name {
 		case "awdl0", "llw0", "utun0", "utun1", "utun2", "utun3":
 			continue
@@ -135,39 +161,41 @@ func NewAnnouncer(info TunnelAnnounce) (*Announcer, error) {
 			continue
 		}
 		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
+			ipnet, ok := a.(*net.IPNet)
 			if !ok {
 				continue
 			}
-			ip := ipNet.IP.To4()
-			if ip == nil {
+			ip := ipnet.IP.To4()
+			if ip == nil || !IsPrivateIPv4(ip) {
 				continue
 			}
-			// 只放行RFC1918私网，跳过169.254链路本地
-			if !IsPrivateIPv4(ip) {
-				continue
-			}
-			if ip[0] == 169 && ip[1] == 254 {
-				continue
-			}
-
-			srcBind := &net.UDPAddr{IP: ip, Port: 0}
-			conn, err := net.DialUDP("udp", srcBind, mcastDst)
+			bcastIP := CalcBroadcast(ipnet)
+			bcastAddr := &net.UDPAddr{IP: bcastIP, Port: port}
+			srcAddr := &net.UDPAddr{IP: ip, Port: 0}
+			conn, err := net.DialUDP("udp4", srcAddr, bcastAddr)
 			if err != nil {
+				fmt.Printf("skip %s, dial err: %v\n", ifc.Name, err)
 				continue
 			}
-			conns = append(conns, conn)
+			// 替换原来不存在的 SetBroadcast
+			if err = setBroadcast(conn, true); err != nil {
+				fmt.Printf("%s set broadcast failed: %v\n", ifc.Name, err)
+				_ = conn.Close()
+				continue
+			}
+			senders = append(senders, struct {
+				conn   *net.UDPConn
+				bcast  *net.UDPAddr
+				ifName string
+			}{conn: conn, bcast: bcastAddr, ifName: ifc.Name})
+			fmt.Printf("✅ 网卡 %s 已接入，广播地址：%s\n", ifc.Name, bcastAddr.String())
+			break
 		}
 	}
-
-	if len(conns) == 0 {
-		return nil, fmt.Errorf("no valid private lan interface for multicast announce")
+	if len(senders) == 0 {
+		return nil, fmt.Errorf("no valid private interface for broadcast")
 	}
-
-	return &Announcer{
-		info:  info,
-		conns: conns,
-	}, nil
+	return &Announcer{info: info, senders: senders}, nil
 }
 
 func (a *Announcer) Start() error {
@@ -182,21 +210,27 @@ func (a *Announcer) Start() error {
 }
 
 func (a *Announcer) loop() {
+	sendOnce := func() {
+		payload, err := simplePack(a.info)
+		if err != nil {
+			return
+		}
+		data := []byte(payload)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		for _, s := range a.senders {
+			_, err := s.conn.Write(data)
+			if err != nil {
+				fmt.Printf("send to %s(%s) err: %v\n", s.ifName, s.bcast, err)
+			}
+		}
+	}
+	sendOnce()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for a.running {
 		<-ticker.C
-		payload, err := simplePack(a.info)
-		if err != nil {
-			continue
-		}
-		data := []byte(payload)
-
-		a.mu.Lock()
-		for _, c := range a.conns {
-			_, _ = c.Write(data)
-		}
-		a.mu.Unlock()
+		sendOnce()
 	}
 }
 
@@ -204,111 +238,68 @@ func (a *Announcer) Stop() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.running = false
-	for _, c := range a.conns {
-		_ = c.Close()
+	for _, s := range a.senders {
+		_ = s.conn.Close()
 	}
-	a.conns = nil
+	a.senders = nil
 }
 
-// Finder 发现端，带重复包过滤
+// Finder 接收端
 type Finder struct {
-	conn    *ipv4.PacketConn
-	mu      sync.Mutex
-	lastB64 string
-	lastTs  time.Time
+	mu        sync.Mutex
+	conn      *net.UDPConn
+	lastPkt   map[string]time.Time
+	onReceive func(TunnelAnnounce)
 }
 
-// NewFinder 自动遍历网卡，只在私网网卡加入组播组
-func NewFinder() (*Finder, error) {
-	addr, err := net.ResolveUDPAddr("udp", multicastAddr)
+func NewFinder(onReceive func(TunnelAnnounce)) (*Finder, error) {
+	udpAddr := &net.UDPAddr{IP: net.IPv4zero, Port: port}
+	conn, err := net.ListenUDP("udp4", udpAddr)
 	if err != nil {
 		return nil, err
 	}
-
-	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4zero, Port: addr.Port})
-	if err != nil {
-		return nil, err
+	f := &Finder{
+		conn:      conn,
+		lastPkt:   make(map[string]time.Time),
+		onReceive: onReceive,
 	}
-	if err := udpConn.SetReadBuffer(2048); err != nil {
-		_ = udpConn.Close()
-		return nil, err
-	}
-
-	packetConn := ipv4.NewPacketConn(udpConn)
-	// 局域网TTL=1，开启回环方便本机调试
-	_ = packetConn.SetMulticastTTL(1)
-	_ = packetConn.SetMulticastLoopback(true)
-
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		_ = udpConn.Close()
-		return nil, err
-	}
-	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		switch ifc.Name {
-		case "awdl0", "llw0", "utun0", "utun1", "utun2", "utun3":
-			continue
-		}
-		// 检查该网卡是否拥有私网IP，再加入组播
-		hasPrivate := false
-		addrs, err := ifc.Addrs()
-		if err == nil {
-			for _, a := range addrs {
-				ipNet, ok := a.(*net.IPNet)
-				if !ok {
-					continue
-				}
-				if IsPrivateIPv4(ipNet.IP) {
-					hasPrivate = true
-					break
-				}
-			}
-		}
-		if !hasPrivate {
-			continue
-		}
-		_ = packetConn.JoinGroup(&ifc, addr)
-	}
-
-	return &Finder{conn: packetConn}, nil
+	go f.recvLoop()
+	return f, nil
 }
 
-// WaitAnnounce 阻塞等待一条合法公告，自动过滤重复包
-func (f *Finder) WaitAnnounce() (*TunnelAnnounce, error) {
-	buf := make([]byte, 1024)
+func (f *Finder) recvLoop() {
+	buf := make([]byte, 2048)
 	for {
-		n, _, _, err := f.conn.ReadFrom(buf)
+		n, _, err := f.conn.ReadFromUDP(buf)
 		if err != nil {
-			return nil, err
+			return
 		}
 		b64Str := string(buf[:n])
-
+		var pkt TunnelAnnounce
+		if err := simpleUnpack(b64Str, &pkt); err != nil {
+			continue
+		}
+		key := b64Str
 		f.mu.Lock()
 		now := time.Now()
-		dup := b64Str == f.lastB64 && now.Sub(f.lastTs) < dupFilterWindow
-		if !dup {
-			f.lastB64 = b64Str
-			f.lastTs = now
+		last, ok := f.lastPkt[key]
+		if ok && now.Sub(last) < dupFilterWindow {
+			f.mu.Unlock()
+			continue
+		}
+		f.lastPkt[key] = now
+		for k, t := range f.lastPkt {
+			if now.Sub(t) > dupFilterWindow*2 {
+				delete(f.lastPkt, k)
+			}
 		}
 		f.mu.Unlock()
-		if dup {
-			continue
+		if f.onReceive != nil {
+			f.onReceive(pkt)
 		}
-
-		var ann TunnelAnnounce
-		err = simpleUnpack(b64Str, &ann)
-		if err != nil {
-			continue
-		}
-		return &ann, nil
 	}
 }
 
 func (f *Finder) Close() {
-	if f.conn != nil {
-		_ = f.conn.Close()
-	}
+	_ = f.conn.Close()
 }
