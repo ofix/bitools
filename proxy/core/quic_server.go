@@ -35,7 +35,7 @@ func handleTunnelStream(st io.ReadWriteCloser) {
 	target := string(addrBuf)
 	fmt.Printf("[stream] dial target: %s\n", target)
 
-	remote, err := net.Dial("tcp", target)
+	remote, err := net.DialTimeout("tcp", target, 5*time.Second)
 	if err != nil {
 		fmt.Printf("[stream] dial %s err: %v\n", target, err)
 		return
