@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 
 	"github.com/quic-go/quic-go"
 )
 
 func handleTunnelStream(st io.ReadWriteCloser) {
-	defer st.Close() // 兜底清理
 	fmt.Println("[stream] new tunnel stream")
 
 	var lenBuf [2]byte
@@ -22,15 +22,15 @@ func handleTunnelStream(st io.ReadWriteCloser) {
 		return
 	}
 	addrLen := binary.BigEndian.Uint16(lenBuf[:])
-	const maxAddrLen = 256
-	if addrLen == 0 || addrLen > maxAddrLen {
-		fmt.Printf("[stream] bad addrLen: %d\n", addrLen)
+	const maxAddr = 256
+	if addrLen <= 0 || addrLen > maxAddr {
+		fmt.Println("[stream] bad addr len")
 		return
 	}
 	addrBuf := make([]byte, addrLen)
-	_, err = io.ReadFull(st, addrBuf[:])
+	_, err = io.ReadFull(st, addrBuf)
 	if err != nil {
-		fmt.Printf("[stream] read addr failed: %v\n", err)
+		fmt.Printf("[stream] read target failed: %v\n", err)
 		return
 	}
 	target := string(addrBuf)
@@ -44,18 +44,28 @@ func handleTunnelStream(st io.ReadWriteCloser) {
 	fmt.Printf("[stream] dial ok: %s\n", target)
 	defer remote.Close()
 
-	// QUIC/SSH Channel → TCP
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	// st -> remote （客户端上行 → 远端网站）
 	go func() {
+		defer wg.Done()
 		_, _ = io.Copy(remote, st)
 		if tc, ok := remote.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
 	}()
 
-	// TCP → QUIC/SSH Channel
-	_, _ = io.Copy(st, remote)
+	// remote -> st （远端网站 → 客户端下行）
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(st, remote)
+		// ❗ 关键：这里不要立刻 st.Close()！
+	}()
 
-	// quic-go: st 如果是 *quic.Stream，Close() = 半关闭写；ssh.Channel 的 Close 也是优雅关闭
+	// 等待双向全部拷贝结束
+	wg.Wait()
+	// 双向都EOF之后，才关闭QUIC stream
 	_ = st.Close()
 	fmt.Println("[stream] send write-side FIN")
 }

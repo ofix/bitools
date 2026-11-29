@@ -125,28 +125,24 @@ func handleSocks(conn net.Conn, tr core.Transport) {
 
 	var once sync.Once
 	done := make(chan struct{})
-	// 两个标记，记录两条copy是否完成
 	upDone := make(chan struct{})
 	downDone := make(chan struct{})
 
 	go func() {
-		// curl -> tunnel 上行
+		// curl -> tunnel
 		_ = copyIO(stream, conn)
 		_ = stream.Close()
 		close(upDone)
 		once.Do(func() { close(done) })
 	}()
 	go func() {
-		// tunnel -> curl 下行
+		// tunnel -> curl
 		_ = copyIO(conn, stream)
 		close(downDone)
 		once.Do(func() { close(done) })
 	}()
 
-	// 等待第一个EOF到达
 	<-done
-
-	// 兜底超时：最多再等 300ms，给另一侧收尾
 	timeout := time.After(300 * time.Millisecond)
 waitBoth:
 	for {
@@ -156,7 +152,6 @@ waitBoth:
 		case <-timeout:
 			break waitBoth
 		default:
-			// 两个都完成就退出循环
 			select {
 			case <-upDone:
 				select {
@@ -168,8 +163,6 @@ waitBoth:
 			}
 		}
 	}
-
-	// 两个方向都跑完 / 超时到点，再关闭本地socks连接
 	_ = conn.Close()
 
 	// 等其中一个方向退出，另外一边继续跑；defer stream.Close()作为兜底
