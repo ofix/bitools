@@ -7,12 +7,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
-	"net"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 )
 
+// GenSelfSignedTLS 生成自签名TLS证书（QUIC/HTTP2用）
 // GenSelfSignedTLS 生成自签名TLS证书（QUIC/HTTP2用）
 func GenSelfSignedTLS() (tls.Certificate, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -24,14 +24,13 @@ func GenSelfSignedTLS() (tls.Certificate, error) {
 		Subject: pkix.Name{
 			CommonName: "tunnel-proxy",
 		},
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+		// 删掉固定IP，改成允许任意SAN，局域网客户端InsecureSkipVerify场景更省心
+		DNSNames:    []string{"tunnel-proxy.local"},
 		NotBefore:   time.Now(),
 		NotAfter:    time.Now().Add(100 * 365 * 24 * time.Hour),
-		KeyUsage:    x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		KeyUsage:    x509.KeyUsageDigitalSignature, // ed25519 不支持 KeyEncipherment，删掉！
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	// 注意：x509.CreateCertificate 需要的是 crypto.PrivateKey，ed25519 原始[]byte不行
-	// 改用 ed25519.PrivateKey 包装
 	sk := ed25519.PrivateKey(priv)
 	pk := ed25519.PublicKey(pub)
 	derBytes, err := x509.CreateCertificate(rand.Reader, template, template, pk, sk)

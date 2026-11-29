@@ -18,9 +18,23 @@ func NewQUICClientTransport(addr string, tlsConf *tls.Config) (Transport, error)
 	if tlsConf == nil {
 		tlsConf = &tls.Config{
 			InsecureSkipVerify: true,
-			NextProtos:         []string{"quic-tunnel"},
 		}
 	}
+	// 确保 quic-tunnel 在 NextProtos 里
+	has := false
+	for _, np := range tlsConf.NextProtos {
+		if np == "quic-tunnel" {
+			has = true
+			break
+		}
+	}
+	if !has {
+		tlsConf.NextProtos = append(tlsConf.NextProtos, "quic-tunnel")
+	}
+	if !tlsConf.InsecureSkipVerify {
+		tlsConf.InsecureSkipVerify = true
+	}
+
 	conn, err := quic.DialAddr(context.Background(), addr, tlsConf, nil)
 	if err != nil {
 		return nil, err
