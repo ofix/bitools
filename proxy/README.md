@@ -1,13 +1,16 @@
+# Linux 服务端
+GOFIPS140=latest CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o bin/proxy.server ./cmd/server
 # Mac (darwin arm64) 服务端
-
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o bin/proxy.server ./cmd/server
 
-CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o bin/test ./cmd/test
 
 # Windows amd64 客户端
+GOFIPS140=latest CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o bin/httpd.exe ./cmd/client
+# Linux arm64 客户端
+GOFIPS140=latest CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o bin/httpd ./cmd/client
 
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o bin/proxy.client.exe ./cmd/client
-
+# test 程序
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o bin/test ./cmd/test
 # http2 隧道
 
 ./proxy.server -transport http2 -port 8443
@@ -24,13 +27,13 @@ Windows client：
 
 # ssh2
 
-proxy.client.exe -transport ssh2 -server 192.168.1.100:2222 -proto socks5
+httpd.exe -transport ssh2 -server 192.168.1.100:2222 -proto socks5
 
 # quic
 
-proxy.client.exe -transport quic -server 192.168.1.100:8443 -proto socks5
+httpd.exe -transport quic -proto socks5
 
-proxy.client.exe -discover=true -transport quic -proto socks5
+httpd.exe -discover=true -transport quic -proto socks5
 
 ### 参数说明
 

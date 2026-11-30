@@ -14,7 +14,7 @@ import (
 func main() {
 	proto := flag.String("proto", "socks5", "socks5 / connect")
 	serverAddr := flag.String("server", "", "remote tunnel server address, empty when -discover=true")
-	transportName := flag.String("transport", "http2", "http2 / ssh2 / quic")
+	transportName := flag.String("transport", "quic", "http2 / ssh2 / quic")
 	discover := flag.Bool("discover", false, "auto discover tunnel server via multicast")
 	discoverTimeout := flag.Int("discover-timeout", 5, "multicast discover timeout(seconds)")
 

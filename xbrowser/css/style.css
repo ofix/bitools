@@ -1,0 +1,370 @@
+/* ============ Tunnel Browser 全局样式 ============ */
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+html, body {
+  height: 100%;
+  overflow: hidden;
+  background: #f0f2f5;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  color: #1f2329;
+  font-size: 13px;
+}
+
+/* ---------- 标签栏 ---------- */
+.tab-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 0;
+  background: #dee0e3;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: #eceef1;
+  border-radius: 8px 8px 0 0;
+  cursor: pointer;
+  min-width: 140px;
+  max-width: 220px;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.tab.active {
+  background: #ffffff;
+}
+
+.tab .favicon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 3px;
+  object-fit: contain;
+}
+
+.tab .title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab .close {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  text-align: center;
+  line-height: 18px;
+  font-size: 12px;
+  color: #646a73;
+  flex: none;
+}
+
+.tab .close:hover {
+  background: #d0d3d6;
+  color: #1f2329;
+}
+
+.new-tab {
+  padding: 6px 10px;
+  cursor: pointer;
+  border-radius: 6px;
+  flex: none;
+}
+
+.new-tab:hover {
+  background: #eceef1;
+}
+
+/* ---------- 地址栏 ---------- */
+.address-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  background: #ffffff;
+  border-bottom: 1px solid #e5e6eb;
+}
+
+.address-bar button {
+  padding: 6px 10px;
+  cursor: pointer;
+  border: none;
+  border-radius: 6px;
+  background: #f2f3f5;
+  color: #1f2329;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.address-bar button:hover {
+  background: #e5e6eb;
+}
+
+#url {
+  flex: 1;
+  padding: 7px 10px;
+  font-size: 13px;
+  border: 1px solid #e5e6eb;
+  border-radius: 6px;
+  outline: none;
+}
+
+#url:focus {
+  border-color: #2563eb;
+}
+
+.status {
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.status.ok   { background: #e6f4ea; color: #1e8e3e; }
+.status.fail { background: #fdecea; color: #d93025; }
+
+/* ---------- 书签栏 ---------- */
+.bookmark-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: #fafbfc;
+  border-bottom: 1px solid #eeeef0;
+  flex-wrap: wrap;
+  min-height: 34px;
+}
+
+.bookmark-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  background: #f2f3f5;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 12px;
+  max-width: 180px;
+}
+
+.bookmark-item:hover {
+  background: #e5e6eb;
+}
+
+.bookmark-item .b-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bookmark-item .del {
+  color: #8a9099;
+  font-size: 12px;
+}
+
+.bookmark-item .del:hover {
+  color: #d93025;
+}
+
+.bookmark-empty {
+  color: #a8adb5;
+  font-size: 12px;
+  padding: 2px 4px;
+}
+
+/* ---------- 下拉面板（历史） ---------- */
+.dropdown {
+  position: fixed;
+  top: 96px;
+  right: 16px;
+  width: 380px;
+  max-height: 300px;
+  background: #ffffff;
+  border: 1px solid #e5e6eb;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
+  z-index: 1000;
+  display: none;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.dropdown.open {
+  display: flex;
+}
+
+.dropdown-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid #f0f1f2;
+  font-weight: 600;
+}
+
+.dropdown-head .actions button {
+  margin-left: 6px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 5px;
+  background: #f2f3f5;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.dropdown-list {
+  overflow-y: auto;
+  flex: 1;
+}
+
+.h-item, .bm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  border-bottom: 1px solid #f5f6f7;
+}
+
+.h-item:hover, .bm-item:hover {
+  background: #f5f8ff;
+}
+
+.h-item .meta, .bm-item .meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.h-item .h-title, .bm-item .b-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.h-item .h-url, .bm-item .b-url {
+  color: #8a9099;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.h-item .del, .bm-item .del {
+  color: #8a9099;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.h-item .del:hover, .bm-item .del:hover {
+  color: #d93025;
+  background: #fdecea;
+}
+
+.panel-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: #a8adb5;
+}
+
+/* ---------- 弹窗（书签编辑） ---------- */
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.25);
+  z-index: 1100;
+  display: none;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 120px;
+}
+
+.modal-mask.open {
+  display: flex;
+}
+
+.modal {
+  width: 420px;
+  background: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.2);
+  overflow: hidden;
+}
+
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 16px;
+  border-bottom: 1px solid #f0f1f2;
+  font-weight: 600;
+}
+
+.modal-body {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-body label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: #646a73;
+}
+
+.modal-body input {
+  padding: 8px 10px;
+  border: 1px solid #e5e6eb;
+  border-radius: 6px;
+  outline: none;
+  font-size: 13px;
+}
+
+.modal-body input:focus {
+  border-color: #2563eb;
+}
+
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid #f0f1f2;
+}
+
+.modal-foot button {
+  padding: 7px 14px;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.btn-cancel { background: #f2f3f5; }
+.btn-cancel:hover { background: #e5e6eb; }
+.btn-primary { background: #2563eb; color: #fff; }
+.btn-primary:hover { background: #1d4fd7; }
+
+/* ---------- 滚动条 ---------- */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #c9cdd4; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #a8adb5; }
+::-webkit-scrollbar-track { background: transparent; }
+/* （注：内容由AI生成） */

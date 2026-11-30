@@ -54,7 +54,7 @@ func NewAnnouncer(h2Port, sshPort, quicPort string) (*Announcer, error) {
 	var senders []*senderEntry
 
 	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+		if ifc.Flags&net.FlagUp == 0 {
 			continue
 		}
 		// 跳过苹果虚拟网卡、隧道网卡
@@ -129,6 +129,10 @@ func IsPrivateIPv4(ip net.IP) bool {
 	ip = ip.To4()
 	if ip == nil {
 		return false
+	}
+	// 127.0.0.0/8 回环段
+	if ip[0] == 127 {
+		return true
 	}
 	if ip[0] == 10 {
 		return true

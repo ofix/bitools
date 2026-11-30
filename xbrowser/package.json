@@ -1,0 +1,60 @@
+{
+    "name": "dust",
+    "version": "1.0.0",
+    "main": "main.js",
+    "scripts": {
+        "prebuild": "node prebuild.js",
+        "start": "electron .",
+        "dist": "npm run prebuild && electron-builder --win --x64",
+        "dist:linux": "npm run prebuild && electron-builder --linux",
+        "dist:mac": "npm run prebuild && electron-builder --mac"
+    },
+    "devDependencies": {
+        "electron": "^33.0.0",
+        "electron-builder": "^25.0.0"
+    },
+    "build": {
+        "appId": "com.dust",
+        "productName": "Dust",
+        "directories": {
+            "output": "dist"
+        },
+        "extraResources": [
+            {
+                "from": "./bin/win/httpd.exe",
+                "to": "httpd.exe",
+                "filter": "**/*"
+            },
+            {
+                "from": "./bin/linux/httpd",
+                "to": "httpd",
+                "filter": "**/*"
+            },
+            {
+                "from": "./bin/mac/httpd",
+                "to": "httpd",
+                "filter": "**/*"
+            }
+        ],
+        "files": [
+            "main.js",
+            "index.html",
+            "css/**/*",
+            "js/**/*"
+        ],
+        "win": {
+            "target": [
+                {
+                    "target": "nsis",
+                    "arch": [
+                        "x64"
+                    ]
+                }
+            ]
+        },
+        "nsis": {
+            "oneClick": false,
+            "allowToChangeInstallationDirectory": true
+        }
+    }
+}

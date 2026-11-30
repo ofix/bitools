@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Tunnel Browser</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <!-- 标签栏 -->
+  <div class="tab-bar" id="tabBar">
+    <div class="new-tab" id="btnNewTab">+ 新建</div>
+  </div>
+
+  <!-- 地址栏 -->
+  <div class="address-bar">
+    <button id="btnBack" title="后退">←</button>
+    <button id="btnForward" title="前进">→</button>
+    <button id="btnReload" title="刷新">⟳</button>
+    <input id="url" placeholder="输入网址" autocomplete="off" />
+    <button id="btnGo">访问</button>
+    <button id="btnAddBookmark" title="收藏当前页面">★ 书签</button>
+    <button id="btnHistory" title="浏览历史">📜 历史</button>
+    <button id="btnRestartTunnel" title="重启隧道">重启隧道</button>
+    <span class="status" id="tunnelStatus">隧道启动中</span>
+  </div>
+
+  <!-- 书签栏 -->
+  <div class="bookmark-bar" id="bookmarkBar"></div>
+
+  <!-- 历史下拉面板 -->
+  <div class="dropdown" id="historyDropdown">
+    <div class="dropdown-head">
+      <span>浏览历史</span>
+      <div class="actions">
+        <button id="clearHistory">清空</button>
+        <button id="closeHistory">关闭</button>
+      </div>
+    </div>
+    <div class="dropdown-list" id="historyList"></div>
+  </div>
+
+  <!-- 书签编辑弹窗 -->
+  <div class="modal-mask" id="bookmarkModal">
+    <div class="modal">
+      <div class="modal-head">
+        <span>编辑书签</span>
+        <button id="bmCancel" class="btn-cancel" style="border:none;background:none;cursor:pointer;">×</button>
+      </div>
+      <div class="modal-body">
+        <label>
+          标题
+          <input id="bmTitle" type="text" placeholder="书签标题" />
+        </label>
+        <label>
+          链接
+          <input id="bmUrl" type="text" placeholder="https://..." />
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button id="bmCancel2" class="btn-cancel">取消</button>
+        <button id="bmSave" class="btn-primary">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/db.js"></script>
+  <script src="js/tabs.js"></script>
+  <script src="js/bookmarks.js"></script>
+  <script src="js/history.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
