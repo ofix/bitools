@@ -52,7 +52,7 @@ sudo iptables -A INPUT -p tcp --dport 10000 -j ACCEPT
 sudo iptables -A INPUT -p udp --dport 10000 -j ACCEPT
 # 检查设置是否生效
 sudo iptables -L IN_work -n
-
+sudo netfilter-persistent save
 
 # macos
 # pf 防火墙（mac默认）
