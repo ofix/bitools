@@ -3,7 +3,9 @@ package discovery
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -33,6 +35,58 @@ func IsPrivateIPv4(ip net.IP) bool {
 		return true
 	}
 	return false
+}
+
+// getLocalIPv4 获取第一个可用内网IPv4，跳过虚拟网卡、down网卡、回环
+func getLocalIPv4() (net.IP, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var ips []net.IP
+	for _, ifc := range ifaces {
+		// 跳过未启用网卡
+		if ifc.Flags&net.FlagUp == 0 {
+			continue
+		}
+		// macOS 虚拟网卡过滤
+		switch ifc.Name {
+		case "awdl0", "llw0", "utun0", "utun1", "utun2", "utun3":
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := ipnet.IP.To4()
+			if ip == nil || !IsPrivateIPv4(ip) || ip.IsLoopback() {
+				continue
+			}
+			ips = append(ips, ip)
+		}
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no valid private ipv4 for mdns")
+	}
+	return ips[0], nil
+}
+
+func BuildAnnounceWithPorts(quicPort, h2Port, sshPort int, ver string) (*TunnelAnnounce, error) {
+	lanIP, err := getLocalIPv4()
+	if err != nil {
+		return nil, err
+	}
+	return &TunnelAnnounce{
+		QUICAddr:  net.JoinHostPort(lanIP.String(), strconv.Itoa(quicPort)),
+		HTTP2Addr: net.JoinHostPort(lanIP.String(), strconv.Itoa(h2Port)),
+		SSH2Addr:  net.JoinHostPort(lanIP.String(), strconv.Itoa(sshPort)),
+		Version:   ver,
+	}, nil
 }
 
 // CalcBroadcast 计算子网广播

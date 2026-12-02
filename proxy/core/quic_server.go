@@ -75,7 +75,7 @@ func handleTunnelStream(stream io.ReadWriteCloser) {
 	fmt.Println("[stream] tunnel closed")
 }
 
-func NewQuicServer(ctx context.Context, listen string, cert tls.Certificate) error {
+func NewQuicServer(ctx context.Context, listen string, cert tls.Certificate) (port int, err error) {
 	tlsConf := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		NextProtos:   []string{"quic-tunnel"},
@@ -83,47 +83,60 @@ func NewQuicServer(ctx context.Context, listen string, cert tls.Certificate) err
 	quicConfig := &quic.Config{
 		InitialPacketSize: 1200,
 	}
+
 	listener, err := quic.ListenAddr(listen, tlsConf, quicConfig)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	for {
-		conn, err := listener.Accept(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			continue
-		}
+	// 只提取端口，丢弃 [::] / 0.0.0.0 通配IP
+	udpAddr, ok := listener.Addr().(*net.UDPAddr)
+	if !ok {
+		return 0, fmt.Errorf("quic listener addr is not UDPAddr")
+	}
+	port = udpAddr.Port
 
-		go func(c *quic.Conn) {
-			defer c.CloseWithError(0, "")
-			defer func() {
-				if r := recover(); r != nil {
-					fmt.Printf("[quic conn] panic recovered: %v\n", r)
-				}
-			}()
-
-			for {
-				s, err := c.AcceptStream(ctx)
-				if err != nil {
+	// 后台goroutine跑Accept循环，完全不变
+	go func() {
+		defer listener.Close()
+		for {
+			conn, err := listener.Accept(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
 					return
 				}
-				// 复用你已有的 quicStreamConn
-				go func(st *quic.Stream, parentConn *quic.Conn) {
-					defer func() {
-						if r := recover(); r != nil {
-							fmt.Printf("[quic stream] panic recovered: %v\n", r)
-						}
-					}()
-					qc := &quicStreamConn{
-						stream: st,
-						conn:   parentConn,
-					}
-					handleTunnelStream(qc)
-				}(s, c)
+				continue
 			}
-		}(conn)
-	}
+
+			go func(c *quic.Conn) {
+				defer c.CloseWithError(0, "")
+				defer func() {
+					if r := recover(); r != nil {
+						fmt.Printf("[quic conn] panic recovered: %v\n", r)
+					}
+				}()
+
+				for {
+					s, err := c.AcceptStream(ctx)
+					if err != nil {
+						return
+					}
+					go func(st *quic.Stream, parentConn *quic.Conn) {
+						defer func() {
+							if r := recover(); r != nil {
+								fmt.Printf("[quic stream] panic recovered: %v\n", r)
+							}
+						}()
+						qc := &quicStreamConn{
+							stream: st,
+							conn:   parentConn,
+						}
+						handleTunnelStream(qc)
+					}(s, c)
+				}
+			}(conn)
+		}
+	}()
+
+	return port, nil
 }

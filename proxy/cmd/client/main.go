@@ -109,7 +109,10 @@ func main() {
 			ctrlSrv.SetNodeList(initNodes)
 			if len(initNodes) > 0 {
 				firstNode := initNodes[0]
+				fmt.Printf("[discover] selected first node, QUICAddr=%s, HTTP2Addr=%s, SSH2Addr=%s\n",
+					firstNode.QUICAddr, firstNode.HTTP2Addr, firstNode.SSH2Addr)
 				defaultAddr := firstNode.QUICAddr
+				fmt.Printf("[discover] use default tunnel addr: %s\n", defaultAddr)
 				if defaultAddr != "" {
 					// 这里传入命令行ssh初始值，QUIC会忽略ssh参数，无副作用
 					errSet := switcher.SetTarget(defaultAddr, "quic", *sshUser, *sshPass, *sshKeyPath)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -53,11 +54,11 @@ func (s *Http2PostTunnel) AcceptStream(ctx context.Context) (net.Conn, error) {
 }
 
 // ServeTLS 增加ctx，优雅关闭，和 quic / ssh2 签名对齐
-func (s *Http2PostTunnel) ServeTLS(ctx context.Context, cert tls.Certificate) error {
+func (s *Http2PostTunnel) ServeTLS(ctx context.Context, cert tls.Certificate) (port int, err error) {
 	s.mu.Lock()
 	if s.server != nil {
 		s.mu.Unlock()
-		return errors.New("already serving")
+		return 0, errors.New("already serving")
 	}
 	mux := http.NewServeMux()
 	if s.multiplexable {
@@ -72,12 +73,20 @@ func (s *Http2PostTunnel) ServeTLS(ctx context.Context, cert tls.Certificate) er
 	lis, err := tls.Listen("tcp", s.addr, tlsCfg)
 	if err != nil {
 		s.mu.Unlock()
-		return err
+		return 0, err
 	}
 	s.listener = lis
 	s.server = &http.Server{
 		Handler: mux,
 	}
+
+	// 只提取端口，不再返回完整地址字符串
+	tcpAddr, ok := lis.Addr().(*net.TCPAddr)
+	if !ok {
+		s.mu.Unlock()
+		return 0, fmt.Errorf("http2 listener addr is not TCPAddr")
+	}
+	port = tcpAddr.Port
 	s.mu.Unlock()
 
 	// ctx取消时执行shutdown
@@ -88,11 +97,15 @@ func (s *Http2PostTunnel) ServeTLS(ctx context.Context, cert tls.Certificate) er
 		_ = s.server.Shutdown(shutdownCtx)
 	}()
 
-	err = s.server.Serve(lis)
-	if err != nil && err != http.ErrServerClosed {
-		return err
-	}
-	return nil
+	// Serve 放到后台，不再阻塞返回
+	go func() {
+		errServe := s.server.Serve(lis)
+		if errServe != nil && errServe != http.ErrServerClosed {
+			fmt.Printf("[http2] serve error: %v\n", errServe)
+		}
+	}()
+
+	return port, nil
 }
 
 func (s *Http2PostTunnel) Close() error {
