@@ -1,16 +1,39 @@
 # Linux 服务端
+
 GOFIPS140=latest CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o bin/proxy.server ./cmd/server
+
 # Mac (darwin arm64) 服务端
+
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o bin/proxy.server ./cmd/server
 
-
 # Windows amd64 客户端
+
 GOFIPS140=latest CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o bin/httpd.exe ./cmd/client
+
+# winddows 下cmd进行编译
+
+set CGO_ENABLED=0
+set GOOS=windows
+set GOARCH=amd64
+mkdir bin
+go build -ldflags="-s -w" -o bin\httpd.exe ./cmd/client
+
+# windows 下powershell进行编译
+
+$env:CGO_ENABLED="0"
+$env:GOOS="windows"
+$env:GOARCH="amd64"
+New-Item -ItemType Directory -Force bin
+go build -ldflags="-s -w" -o bin\httpd.exe ./cmd/client
+
 # Linux arm64 客户端
+
 GOFIPS140=latest CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o bin/httpd ./cmd/client
 
 # test 程序
+
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o bin/test ./cmd/test
+
 # http2 隧道
 
 ./proxy.server -transport http2 -port 8443
@@ -37,33 +60,44 @@ httpd.exe -discover=true -transport quic -proto socks5
 
 ### 参数说明
 
--   `-transport`：隧道协议，支持 `http2` / `quic` / `ssh2`
--   `-proto`：本地代理协议，`socks5` / `connect`
--   `-server`：远端隧道地址，自动发现模式下留空
--   `-discover`：是否开启内网组播自动发现
--   `-discover-timeout`：发现超时时间（秒）
+- `-transport`：隧道协议，支持 `http2` / `quic` / `ssh2`
+- `-proto`：本地代理协议，`socks5` / `connect`
+- `-server`：远端隧道地址，自动发现模式下留空
+- `-discover`：是否开启内网组播自动发现
+- `-discover-timeout`：发现超时时间（秒）
 
 ### 放开对应防火墙端口
 
 # ubuntu
+
 sudo ufw allow 10000/tcp
+
 # iptables 原生
+
 sudo iptables -A INPUT -p tcp --dport 10000 -j ACCEPT
 sudo iptables -A INPUT -p udp --dport 10000 -j ACCEPT
+
 # 检查设置是否生效
+
 sudo iptables -L IN_work -n
 sudo netfilter-persistent save
 
 # macos
+
 # pf 防火墙（mac默认）
+
 sudo pfctl -s rules
+
 # 临时放行简单方案：使用pf配置文件，或者用socket过滤
+
 # 开发调试临时关闭（不推荐长期）
+
 sudo pfctl -d
 
 ### 修正 quic 内核UDP buffer 过小的问题
->2026/12/02 16:18:11 failed to sufficiently increase receive buffer size (was: 208 kiB, wanted: 7168 kiB, got: 416 kiB). See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
->2026/12/02 16:25:50 failed to sufficiently increase send buffer size (was: 208 kiB, wanted: 7168 kiB, got: 416 kiB). See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
+
+> 2026/12/02 16:18:11 failed to sufficiently increase receive buffer size (was: 208 kiB, wanted: 7168 kiB, got: 416 kiB). See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
+> 2026/12/02 16:25:50 failed to sufficiently increase send buffer size (was: 208 kiB, wanted: 7168 kiB, got: 416 kiB). See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
 
 ```bash
 # 临时修改生效
@@ -80,5 +114,3 @@ net.core.wmem_max = 8388608
 net.core.wmem_default = 8388608
 sudo sysctl -p
 ```
-
-
