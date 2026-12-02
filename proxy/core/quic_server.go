@@ -33,7 +33,7 @@ func handleTunnelStream(stream io.ReadWriteCloser) {
 	target := string(addrBuf)
 	fmt.Printf("[stream] dial target: %s\n", target)
 
-	remote, err := net.DialTimeout("tcp", target, 5*time.Second)
+	remote, err := net.DialTimeout("tcp4", target, 5*time.Second)
 	if err != nil {
 		fmt.Printf("[stream] dial %s err: %v\n", target, err)
 		return
@@ -87,7 +87,6 @@ func NewQuicServer(ctx context.Context, listen string, cert tls.Certificate) err
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
 
 	for {
 		conn, err := listener.Accept(ctx)

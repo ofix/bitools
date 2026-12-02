@@ -87,7 +87,7 @@ func main() {
 			continue
 		}
 		addr := fmt.Sprintf("0.0.0.0:%s", addPortOffset(basePort, tunnel.portOffset))
-		fmt.Printf("✅ start %s on %s\n", name, addr)
+		fmt.Printf("[proxy.server] start %s on %s\n", name, addr)
 
 		switch name {
 		case "quic":
@@ -119,7 +119,7 @@ func main() {
 	var announcer discovery.Announcer
 	switch discoverMode {
 	case "broadcast":
-		announcer = discovery.NewUDPAnnouncer(ann, 2*time.Second, "0.0.0.0:10086")
+		announcer = discovery.NewUDPAnnouncer(ann, 2*time.Second)
 	case "mdns":
 		announcer = discovery.NewMdnsAnnouncer(ann)
 	default:
@@ -130,7 +130,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "announcer start failed: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Println("📢 discovery announcer running")
+	fmt.Println("[proxy.server] discovery announcer running")
 
 	// 信号监听
 	sigCh := make(chan os.Signal, 1)

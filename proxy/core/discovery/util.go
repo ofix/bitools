@@ -9,12 +9,9 @@ import (
 )
 
 const (
-	port            = 10086
 	xorKey          = "proxyserver007"
 	shiftBits       = 3
 	dupFilterWindow = 1500 * time.Millisecond
-	mdnsServiceName = "_herix._udp"
-	mdnsDomain      = "local."
 )
 
 // IsPrivateIPv4 RFC1918

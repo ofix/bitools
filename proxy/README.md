@@ -50,6 +50,9 @@ sudo ufw allow 10000/tcp
 # iptables 原生
 sudo iptables -A INPUT -p tcp --dport 10000 -j ACCEPT
 sudo iptables -A INPUT -p udp --dport 10000 -j ACCEPT
+# 检查设置是否生效
+sudo iptables -L IN_work -n
+
 
 # macos
 # pf 防火墙（mac默认）
@@ -57,4 +60,25 @@ sudo pfctl -s rules
 # 临时放行简单方案：使用pf配置文件，或者用socket过滤
 # 开发调试临时关闭（不推荐长期）
 sudo pfctl -d
+
+### 修正 quic 内核UDP buffer 过小的问题
+>2026/12/02 16:18:11 failed to sufficiently increase receive buffer size (was: 208 kiB, wanted: 7168 kiB, got: 416 kiB). See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
+>2026/12/02 16:25:50 failed to sufficiently increase send buffer size (was: 208 kiB, wanted: 7168 kiB, got: 416 kiB). See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
+
+```bash
+# 临时修改生效
+sudo sysctl -w net.core.wmem_max=8388608
+sudo sysctl -w net.core.wmem_default=8388608
+sudo sysctl -w net.core.rmem_max=8388608
+sudo sysctl -w net.core.rmem_default=8388608
+# 永久生效
+sudo nano /etc/sysctl.conf
+# 添加两行
+net.core.rmem_max = 8388608
+net.core.rmem_default = 8388608
+net.core.wmem_max = 8388608
+net.core.wmem_default = 8388608
+sudo sysctl -p
+```
+
 
