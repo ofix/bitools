@@ -12,13 +12,13 @@ import (
 // StreamMux 单管道帧多路复用器
 // 仅用于 Multiplexable=false 的隧道（POST /tunnel）
 type StreamMux struct {
-	transport Transport
-	ctx       context.Context
-	cancel    context.CancelFunc
-	conn      net.Conn // 唯一底层承载连接
-	streams   map[uint32]*muxStream
-	mu        sync.Mutex
-	nextID    uint32
+	tunnel  Tunnel
+	ctx     context.Context
+	cancel  context.CancelFunc
+	conn    net.Conn // 唯一底层承载连接
+	streams map[uint32]*muxStream
+	mu      sync.Mutex
+	nextID  uint32
 }
 
 type muxStream struct {
@@ -33,27 +33,27 @@ type muxStreamWrapper struct {
 	inner *muxStream
 }
 
-func NewStreamMux(t Transport) *StreamMux {
+func NewStreamMux(t Tunnel) *StreamMux {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &StreamMux{
-		transport: t,
-		ctx:       ctx,
-		cancel:    cancel,
-		streams:   make(map[uint32]*muxStream),
+		tunnel:  t,
+		ctx:     ctx,
+		cancel:  cancel,
+		streams: make(map[uint32]*muxStream),
 	}
 }
 
-func (m *StreamMux) BindTransport(t Transport) error {
+func (m *StreamMux) BindTunnel(tunnel Tunnel) error {
 	m.mu.Lock()
-	m.transport = t
+	m.tunnel = tunnel
 	m.mu.Unlock()
 
-	c, err := t.OpenStream(m.ctx)
+	conn, err := tunnel.OpenStream(m.ctx)
 	if err != nil {
 		return err
 	}
 	m.mu.Lock()
-	m.conn = c
+	m.conn = conn
 	m.mu.Unlock()
 
 	go m.recvLoop()
@@ -111,9 +111,9 @@ func (m *StreamMux) OpenMuxStream() (net.Conn, error) {
 
 func (m *StreamMux) sendFrame(typ uint8, sid uint32, data []byte) error {
 	m.mu.Lock()
-	c := m.conn
+	conn := m.conn
 	m.mu.Unlock()
-	if c == nil {
+	if conn == nil {
 		return errors.New("mux conn not ready")
 	}
 	raw := EncodeFrame(&Frame{
@@ -121,7 +121,7 @@ func (m *StreamMux) sendFrame(typ uint8, sid uint32, data []byte) error {
 		SID:  sid,
 		Data: data,
 	})
-	_, err := c.Write(raw)
+	_, err := conn.Write(raw)
 	return err
 }
 
@@ -192,15 +192,19 @@ func (w *muxStreamWrapper) Close() error {
 func (w *muxStreamWrapper) LocalAddr() net.Addr {
 	return nil
 }
+
 func (w *muxStreamWrapper) RemoteAddr() net.Addr {
 	return nil
 }
+
 func (w *muxStreamWrapper) SetDeadline(t time.Time) error {
 	return nil
 }
+
 func (w *muxStreamWrapper) SetReadDeadline(t time.Time) error {
 	return nil
 }
+
 func (w *muxStreamWrapper) SetWriteDeadline(t time.Time) error {
 	return nil
 }

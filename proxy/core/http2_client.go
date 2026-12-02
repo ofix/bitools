@@ -16,19 +16,19 @@ import (
 // HTTP2ClientTransport
 // multiplexable=true: H2 CONNECT
 // multiplexable=false: POST /tunnel 单管道
-type HTTP2ClientTransport struct {
+type Http2ClientTunnel struct {
 	mu            sync.Mutex
 	remoteAddr    string
 	client        *http.Client
 	multiplexable bool
 }
 
-func NewHTTP2ClientTransport(remoteAddr string, multiplexable bool, tlsConfig *tls.Config) (Transport, error) {
+func NewHttp2ClientTunnel(remoteAddr string, multiplexable bool, tlsConfig *tls.Config) (Tunnel, error) {
 	tr := &http.Transport{
 		TLSClientConfig:   tlsConfig,
 		ForceAttemptHTTP2: true,
 	}
-	cli := &HTTP2ClientTransport{
+	cli := &Http2ClientTunnel{
 		remoteAddr:    remoteAddr,
 		multiplexable: multiplexable,
 		client: &http.Client{
@@ -38,30 +38,30 @@ func NewHTTP2ClientTransport(remoteAddr string, multiplexable bool, tlsConfig *t
 	return cli, nil
 }
 
-func (c *HTTP2ClientTransport) Multiplexable() bool {
+func (c *Http2ClientTunnel) Multiplexable() bool {
 	return c.multiplexable
 }
 
-// ✅ 改成 io.ReadWriteCloser，对齐 Transport 接口
-func (c *HTTP2ClientTransport) OpenStream(ctx context.Context) (net.Conn, error) {
+// 改成 io.ReadWriteCloser，对齐 Transport 接口
+func (c *Http2ClientTunnel) OpenStream(ctx context.Context) (net.Conn, error) {
 	if c.multiplexable {
 		return c.openConnect(ctx)
 	}
 	return c.openPostTunnel(ctx)
 }
 
-func (c *HTTP2ClientTransport) AcceptStream(ctx context.Context) (net.Conn, error) {
+func (c *Http2ClientTunnel) AcceptStream(ctx context.Context) (net.Conn, error) {
 	return nil, errors.New("client side: use OpenStream")
 }
 
-func (c *HTTP2ClientTransport) Close() error {
+func (c *Http2ClientTunnel) Close() error {
 	c.client.CloseIdleConnections()
 	return nil
 }
 
 // openConnect H2 CONNECT
-// 注意：标准 http.Transport 这里是有缺陷的，后面需要替换 x/net/http2 方案
-func (c *HTTP2ClientTransport) openConnect(ctx context.Context) (net.Conn, error) {
+// 注意：标准 http.Tunnel 这里是有缺陷的，后面需要替换 x/net/http2 方案
+func (c *Http2ClientTunnel) openConnect(ctx context.Context) (net.Conn, error) {
 	req := &http.Request{
 		Method: http.MethodConnect,
 		URL: &url.URL{
@@ -82,12 +82,12 @@ func (c *HTTP2ClientTransport) openConnect(ctx context.Context) (net.Conn, error
 	hj, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
 		_ = resp.Body.Close()
-		return nil, errors.New("response body not hijackable: std http.Transport does not support h2 connect hijack")
+		return nil, errors.New("response body not hijackable: std http.Tunnel does not support h2 connect hijack")
 	}
 	return &h2ConnectConn{rw: hj}, nil
 }
 
-func (c *HTTP2ClientTransport) openPostTunnel(ctx context.Context) (net.Conn, error) {
+func (c *Http2ClientTunnel) openPostTunnel(ctx context.Context) (net.Conn, error) {
 	pr, pw := io.Pipe()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+c.remoteAddr+"/tunnel", pr)
 	if err != nil {
@@ -113,7 +113,6 @@ func (c *HTTP2ClientTransport) openPostTunnel(ctx context.Context) (net.Conn, er
 }
 
 // openPostTunnel POST /tunnel 单管道，给 mux 使用
-
 // h2ConnectConn 包装 CONNECT hijack 流
 type h2ConnectConn struct {
 	rw io.ReadWriteCloser

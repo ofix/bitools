@@ -12,11 +12,9 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-func handleTunnelStream(st io.ReadWriteCloser) {
-	fmt.Println("[stream] new tunnel stream")
-
+func handleTunnelStream(stream io.ReadWriteCloser) {
 	var lenBuf [2]byte
-	_, err := io.ReadFull(st, lenBuf[:])
+	_, err := io.ReadFull(stream, lenBuf[:])
 	if err != nil {
 		fmt.Printf("[stream] read len failed: %v\n", err)
 		return
@@ -27,7 +25,7 @@ func handleTunnelStream(st io.ReadWriteCloser) {
 		return
 	}
 	addrBuf := make([]byte, addrLen)
-	_, err = io.ReadFull(st, addrBuf)
+	_, err = io.ReadFull(stream, addrBuf)
 	if err != nil {
 		fmt.Printf("[stream] read target failed: %v\n", err)
 		return
@@ -46,24 +44,23 @@ func handleTunnelStream(st io.ReadWriteCloser) {
 	downCh := make(chan struct{})
 	upCh := make(chan struct{})
 
-	// 上行：stream -> remote（客户端发往网站）
+	// 上行：stream -> remote
 	go func() {
-		_, _ = io.Copy(remote, st)
+		_, _ = io.Copy(remote, stream)
 		if tc, ok := remote.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
 		close(upCh)
 	}()
 
-	// 下行：remote -> stream（网站发往客户端）
+	// 下行：remote -> stream
 	go func() {
-		_, _ = io.Copy(st, remote)
+		_, _ = io.Copy(stream, remote)
 		close(downCh)
 	}()
 
 	select {
 	case <-downCh:
-		// 网站先发完，给TLS close_notify留 500ms 窗口
 		t := time.NewTimer(500 * time.Millisecond)
 		select {
 		case <-upCh:
@@ -71,37 +68,62 @@ func handleTunnelStream(st io.ReadWriteCloser) {
 		case <-t.C:
 		}
 	case <-upCh:
-		// 客户端先停止发送，等待网站下行自然结束
 		<-downCh
 	}
 
-	_ = st.Close()
+	_ = stream.Close()
 	fmt.Println("[stream] tunnel closed")
 }
 
-func NewQUICServer(listen string, cert tls.Certificate) error {
+func NewQuicServer(ctx context.Context, listen string, cert tls.Certificate) error {
 	tlsConf := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		NextProtos:   []string{"quic-tunnel"},
 	}
-	l, err := quic.ListenAddr(listen, tlsConf, nil)
+	quicConfig := &quic.Config{
+		InitialPacketSize: 1200,
+	}
+	listener, err := quic.ListenAddr(listen, tlsConf, quicConfig)
 	if err != nil {
 		return err
 	}
+	defer listener.Close()
 
 	for {
-		conn, err := l.Accept(context.Background())
+		conn, err := listener.Accept(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			continue
 		}
+
 		go func(c *quic.Conn) {
 			defer c.CloseWithError(0, "")
+			defer func() {
+				if r := recover(); r != nil {
+					fmt.Printf("[quic conn] panic recovered: %v\n", r)
+				}
+			}()
+
 			for {
-				s, err := c.AcceptStream(context.Background())
+				s, err := c.AcceptStream(ctx)
 				if err != nil {
 					return
 				}
-				go handleTunnelStream(s)
+				// 复用你已有的 quicStreamConn
+				go func(st *quic.Stream, parentConn *quic.Conn) {
+					defer func() {
+						if r := recover(); r != nil {
+							fmt.Printf("[quic stream] panic recovered: %v\n", r)
+						}
+					}()
+					qc := &quicStreamConn{
+						stream: st,
+						conn:   parentConn,
+					}
+					handleTunnelStream(qc)
+				}(s, c)
 			}
 		}(conn)
 	}

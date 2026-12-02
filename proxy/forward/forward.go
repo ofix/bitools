@@ -9,43 +9,56 @@ import (
 	"proxy/core"
 )
 
-// ProxyHandler 持有 transport 和可选的 mux，避免每连接重建
+// ProxyHandler 持有切换器，不再持有固定tunnel
 type ProxyHandler struct {
-	tr  core.Transport
-	mu  sync.Mutex
-	mux *core.StreamMux // 非多路复用 transport 时惰性创建
+	sw *core.TunnelSwitcher
+	mu sync.Mutex
+	// mux 缓存：key=隧道对象，一条隧道对应一个mux，隧道销毁后mux作废
+	muxMap map[core.Tunnel]*core.StreamMux
 }
 
-func NewProxyHandler(tr core.Transport) *ProxyHandler {
-	return &ProxyHandler{tr: tr}
+func NewProxyHandler(sw *core.TunnelSwitcher) *ProxyHandler {
+	return &ProxyHandler{
+		sw:     sw,
+		muxMap: make(map[core.Tunnel]*core.StreamMux),
+	}
 }
 
+// GetProxyStream 每次请求流时实时取当前隧道
 func (h *ProxyHandler) GetProxyStream(ctx context.Context) (net.Conn, error) {
-	if h.tr.Multiplexable() {
-		// 原生多路复用（QUIC/SSH/H2），直接开流
-		return h.tr.OpenStream(ctx)
+	tun := h.sw.GetTunnel()
+	if tun == nil {
+		return nil, fmt.Errorf("no tunnel selected")
 	}
 
-	// 非多路复用：惰性创建 mux，全局只创建一次
+	if tun.Multiplexable() {
+		// QUIC / HTTP2 / SSH 原生多路复用，直接开流
+		return tun.OpenStream(ctx)
+	}
+
+	// 非多路复用隧道，每个隧道单独一个 StreamMux
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.mux == nil {
-		h.mux = core.NewStreamMux(h.tr)
-		if err := h.mux.BindTransport(h.tr); err != nil {
+
+	mux, ok := h.muxMap[tun]
+	if !ok {
+		mux = core.NewStreamMux(tun)
+		if err := mux.BindTunnel(tun); err != nil {
 			return nil, err
 		}
+		h.muxMap[tun] = mux
 	}
-	return h.mux.OpenMuxStream()
+	return mux.OpenMuxStream()
 }
 
-func ServeProxy(proto string, tr core.Transport) (int, error) {
-	handler := NewProxyHandler(tr)
-	switch proto {
+func ServeProxy(method string, sw *core.TunnelSwitcher) (int, error) {
+	handler := NewProxyHandler(sw)
+	switch method {
 	case "socks5":
 		return ServeSocks5(handler)
 	case "connect":
 		return ServeConnect(handler)
 	default:
-		return 0, fmt.Errorf("unsupported proto %s", proto)
+		return 0, fmt.Errorf("unsupported proxy protocol %s", method)
 	}
 }

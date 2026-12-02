@@ -10,24 +10,25 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-type SSH2Transport struct {
+type Ssh2Tunnel struct {
 	client *ssh.Client
 }
 
-// ✅ 修正函数名：不是QUIC！并且返回 Transport, error
-func NewSSH2ClientTransport(addr, user, keyPath, pass string) (Transport, error) {
+// SSH2 代理隧道
+func NewSsh2ClientTunnel(addr, user, pass, keyPath string) (Tunnel, error) {
 	var auth []ssh.AuthMethod
 	if keyPath != "" {
-		b, err := os.ReadFile(keyPath)
+		keyContent, err := os.ReadFile(keyPath)
 		if err != nil {
 			return nil, err
 		}
-		signer, err := ssh.ParsePrivateKey(b)
+		signer, err := ssh.ParsePrivateKey(keyContent)
 		if err != nil {
 			return nil, err
 		}
 		auth = append(auth, ssh.PublicKeys(signer))
 	}
+
 	if pass != "" {
 		auth = append(auth, ssh.Password(pass))
 	}
@@ -41,7 +42,31 @@ func NewSSH2ClientTransport(addr, user, keyPath, pass string) (Transport, error)
 	if err != nil {
 		return nil, err
 	}
-	return &SSH2Transport{client: cli}, nil
+	return &Ssh2Tunnel{client: cli}, nil
+}
+
+// OpenStream 返回 net.Conn
+func (s *Ssh2Tunnel) OpenStream(ctx context.Context) (net.Conn, error) {
+	ch, req, err := s.client.OpenChannel("tunnel", nil)
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		for range req {
+		}
+	}()
+	return &sshChannelConn{ch: ch}, nil
+}
+
+// AcceptStream 返回 net.Conn
+func (s *Ssh2Tunnel) AcceptStream(ctx context.Context) (net.Conn, error) {
+	return nil, errors.New("ssh client cannot accept stream")
+}
+
+func (s *Ssh2Tunnel) Multiplexable() bool { return true }
+
+func (s *Ssh2Tunnel) Close() error {
+	return s.client.Close()
 }
 
 // sshChannelConn：把 ssh.Channel 包装成 net.Conn
@@ -57,27 +82,3 @@ func (sc *sshChannelConn) RemoteAddr() net.Addr               { return nil }
 func (sc *sshChannelConn) SetDeadline(t time.Time) error      { return nil }
 func (sc *sshChannelConn) SetReadDeadline(t time.Time) error  { return nil }
 func (sc *sshChannelConn) SetWriteDeadline(t time.Time) error { return nil }
-
-// ✅ OpenStream 返回 net.Conn
-func (s *SSH2Transport) OpenStream(ctx context.Context) (net.Conn, error) {
-	ch, req, err := s.client.OpenChannel("tunnel", nil)
-	if err != nil {
-		return nil, err
-	}
-	go func() {
-		for range req {
-		}
-	}()
-	return &sshChannelConn{ch: ch}, nil
-}
-
-// ✅ AcceptStream 返回 net.Conn
-func (s *SSH2Transport) AcceptStream(ctx context.Context) (net.Conn, error) {
-	return nil, errors.New("ssh client cannot accept stream")
-}
-
-func (s *SSH2Transport) Multiplexable() bool { return true }
-
-func (s *SSH2Transport) Close() error {
-	return s.client.Close()
-}

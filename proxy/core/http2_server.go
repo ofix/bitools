@@ -11,38 +11,36 @@ import (
 	"time"
 )
 
-// HTTP2PostTransport 同时支持 H2 CONNECT 和 POST Tunnel 两种模式
-type HTTP2PostTransport struct {
-	mu       sync.Mutex
-	listener net.Listener
-	server   *http.Server
-	addr     string
-	// 队列：AcceptStream 拿连接
-	acceptCh chan net.Conn
-	// 模式标记
-	multiplexable bool // true = H2 CONNECT；false = POST Tunnel
+// Http2PostTunnel 同时支持 H2 CONNECT 和 POST Tunnel 两种模式
+type Http2PostTunnel struct {
+	mu            sync.Mutex
+	listener      net.Listener
+	server        *http.Server
+	addr          string
+	acceptCh      chan net.Conn // AcceptStream 拿连接
+	multiplexable bool          // true = H2 CONNECT；false = POST Tunnel
 }
 
 // NewHTTP2Server
 // multiplexable=true: H2 CONNECT（原生多路）
 // multiplexable=false: POST /tunnel 单管道（配合 mux.go）
-func NewHTTP2Server(addr string, multiplexable bool) *HTTP2PostTransport {
-	return &HTTP2PostTransport{
+func NewHTTP2Server(ctx context.Context, addr string, multiplexable bool) *Http2PostTunnel {
+	return &Http2PostTunnel{
 		addr:          addr,
 		acceptCh:      make(chan net.Conn, 16),
 		multiplexable: multiplexable,
 	}
 }
 
-func (s *HTTP2PostTransport) Multiplexable() bool {
+func (s *Http2PostTunnel) Multiplexable() bool {
 	return s.multiplexable
 }
 
-func (s *HTTP2PostTransport) OpenStream(ctx context.Context) (net.Conn, error) {
+func (s *Http2PostTunnel) OpenStream(ctx context.Context) (net.Conn, error) {
 	return nil, errors.New("server side: use AcceptStream instead")
 }
 
-func (s *HTTP2PostTransport) AcceptStream(ctx context.Context) (net.Conn, error) {
+func (s *Http2PostTunnel) AcceptStream(ctx context.Context) (net.Conn, error) {
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -54,7 +52,8 @@ func (s *HTTP2PostTransport) AcceptStream(ctx context.Context) (net.Conn, error)
 	}
 }
 
-func (s *HTTP2PostTransport) ServeTLS(cert tls.Certificate) error {
+// ServeTLS 增加ctx，优雅关闭，和 quic / ssh2 签名对齐
+func (s *Http2PostTunnel) ServeTLS(ctx context.Context, cert tls.Certificate) error {
 	s.mu.Lock()
 	if s.server != nil {
 		s.mu.Unlock()
@@ -62,10 +61,8 @@ func (s *HTTP2PostTransport) ServeTLS(cert tls.Certificate) error {
 	}
 	mux := http.NewServeMux()
 	if s.multiplexable {
-		// H2 CONNECT 模式
 		mux.HandleFunc("/", s.connectHandler)
 	} else {
-		// POST Tunnel 模式
 		mux.HandleFunc("/tunnel", s.tunnelHandler)
 	}
 	tlsCfg := &tls.Config{
@@ -82,10 +79,23 @@ func (s *HTTP2PostTransport) ServeTLS(cert tls.Certificate) error {
 		Handler: mux,
 	}
 	s.mu.Unlock()
-	return s.server.Serve(lis)
+
+	// ctx取消时执行shutdown
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.server.Shutdown(shutdownCtx)
+	}()
+
+	err = s.server.Serve(lis)
+	if err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
 }
 
-func (s *HTTP2PostTransport) Close() error {
+func (s *Http2PostTunnel) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.server != nil {
@@ -99,7 +109,12 @@ func (s *HTTP2PostTransport) Close() error {
 }
 
 // connectHandler H2 CONNECT 原生多路
-func (s *HTTP2PostTransport) connectHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Http2PostTunnel) connectHandler(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			http.Error(w, "panic", http.StatusInternalServerError)
+		}
+	}()
 	if r.Method != http.MethodConnect {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -114,10 +129,10 @@ func (s *HTTP2PostTransport) connectHandler(w http.ResponseWriter, r *http.Reque
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	defer rw.Flush()
-	// 回 200 Connection established
+	// 200 Connection established
 	_, _ = rw.WriteString("HTTP/1.1 200 Connection established\r\n\r\n")
-	rw.Flush()
+	_ = rw.Flush()
+
 	select {
 	case s.acceptCh <- conn:
 	default:
@@ -126,12 +141,16 @@ func (s *HTTP2PostTransport) connectHandler(w http.ResponseWriter, r *http.Reque
 }
 
 // tunnelHandler POST /tunnel 单管道，配合 StreamMux
-func (s *HTTP2PostTransport) tunnelHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Http2PostTunnel) tunnelHandler(w http.ResponseWriter, r *http.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}()
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	// 先判断是否支持 flush，但是 w 本身保留，不要拆成 fl
 	_, ok := w.(http.Flusher)
 	if !ok {
 		w.WriteHeader(http.StatusBadRequest)
@@ -139,7 +158,7 @@ func (s *HTTP2PostTransport) tunnelHandler(w http.ResponseWriter, r *http.Reques
 	}
 	sw := &streamWrapper{
 		r: r.Body,
-		w: w, // ✅ 直接传 http.ResponseWriter，它同时是 io.Writer + Flusher
+		w: w,
 	}
 	select {
 	case s.acceptCh <- sw:
@@ -181,5 +200,5 @@ func (sw *streamWrapper) SetDeadline(tm time.Time) error      { return nil }
 func (sw *streamWrapper) SetReadDeadline(tm time.Time) error  { return nil }
 func (sw *streamWrapper) SetWriteDeadline(tm time.Time) error { return nil }
 
-var _ Transport = (*HTTP2PostTransport)(nil)
+var _ Tunnel = (*Http2PostTunnel)(nil)
 var _ net.Conn = (*streamWrapper)(nil)

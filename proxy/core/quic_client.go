@@ -12,14 +12,14 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-type QUICTransport struct {
+type QuicTunnel struct {
 	conn    *quic.Conn
 	mu      sync.Mutex
 	target  string
 	tlsConf *tls.Config
 }
 
-func NewQUICClientTransport(addr string, tlsConf *tls.Config) (Transport, error) {
+func NewQuicClientTunnel(addr string, tlsConf *tls.Config) (Tunnel, error) {
 	if tlsConf == nil {
 		tlsConf = &tls.Config{InsecureSkipVerify: true}
 	}
@@ -33,7 +33,7 @@ func NewQUICClientTransport(addr string, tlsConf *tls.Config) (Transport, error)
 	if !has {
 		tlsConf.NextProtos = append(tlsConf.NextProtos, "quic-tunnel")
 	}
-	qt := &QUICTransport{
+	qt := &QuicTunnel{
 		target:  addr,
 		tlsConf: tlsConf,
 	}
@@ -44,13 +44,14 @@ func NewQUICClientTransport(addr string, tlsConf *tls.Config) (Transport, error)
 	return qt, nil
 }
 
-func (q *QUICTransport) dial() error {
+func (q *QuicTunnel) dial() error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	quicCfg := &quic.Config{
-		MaxIdleTimeout:  120 * time.Second,
-		KeepAlivePeriod: 15 * time.Second,
+		MaxIdleTimeout:    120 * time.Second,
+		KeepAlivePeriod:   15 * time.Second,
+		InitialPacketSize: 1200,
 	}
 	conn, err := quic.DialAddr(context.Background(), q.target, q.tlsConf, quicCfg)
 	if err != nil {
@@ -60,7 +61,7 @@ func (q *QUICTransport) dial() error {
 	return nil
 }
 
-func (q *QUICTransport) OpenStream(ctx context.Context) (net.Conn, error) {
+func (q *QuicTunnel) OpenStream(ctx context.Context) (net.Conn, error) {
 	q.mu.Lock()
 	conn := q.conn
 	q.mu.Unlock()
@@ -89,6 +90,16 @@ func (q *QUICTransport) OpenStream(ctx context.Context) (net.Conn, error) {
 	return &quicStreamConn{stream: s, conn: newConn}, nil
 }
 
+func (q *QuicTunnel) AcceptStream(ctx context.Context) (net.Conn, error) {
+	return nil, errors.New("quic client cannot accept stream")
+}
+
+func (q *QuicTunnel) Multiplexable() bool { return true }
+
+func (q *QuicTunnel) Close() error {
+	return q.conn.CloseWithError(0, "")
+}
+
 // quicStreamConn 包装 QUIC Stream，正确实现 net.Conn
 type quicStreamConn struct {
 	stream *quic.Stream
@@ -99,7 +110,7 @@ func (qc *quicStreamConn) Read(p []byte) (int, error)  { return qc.stream.Read(p
 func (qc *quicStreamConn) Write(p []byte) (int, error) { return qc.stream.Write(p) }
 func (qc *quicStreamConn) Close() error                { return qc.stream.Close() }
 
-// ✅ 修复：返回真实地址而非 nil
+// 返回真实地址而非 nil
 func (qc *quicStreamConn) LocalAddr() net.Addr {
 	if qc.conn != nil {
 		return qc.conn.LocalAddr()
@@ -117,13 +128,3 @@ func (qc *quicStreamConn) RemoteAddr() net.Addr {
 func (qc *quicStreamConn) SetDeadline(t time.Time) error      { return qc.stream.SetDeadline(t) }
 func (qc *quicStreamConn) SetReadDeadline(t time.Time) error  { return qc.stream.SetReadDeadline(t) }
 func (qc *quicStreamConn) SetWriteDeadline(t time.Time) error { return qc.stream.SetWriteDeadline(t) }
-
-func (q *QUICTransport) AcceptStream(ctx context.Context) (net.Conn, error) {
-	return nil, errors.New("quic client cannot accept stream")
-}
-
-func (q *QUICTransport) Multiplexable() bool { return true }
-
-func (q *QUICTransport) Close() error {
-	return q.conn.CloseWithError(0, "")
-}

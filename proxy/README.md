@@ -42,3 +42,19 @@ httpd.exe -discover=true -transport quic -proto socks5
 -   `-server`：远端隧道地址，自动发现模式下留空
 -   `-discover`：是否开启内网组播自动发现
 -   `-discover-timeout`：发现超时时间（秒）
+
+### 放开对应防火墙端口
+
+# ubuntu
+sudo ufw allow 10000/tcp
+# iptables 原生
+sudo iptables -A INPUT -p tcp --dport 10000 -j ACCEPT
+sudo iptables -A INPUT -p udp --dport 10000 -j ACCEPT
+
+# macos
+# pf 防火墙（mac默认）
+sudo pfctl -s rules
+# 临时放行简单方案：使用pf配置文件，或者用socket过滤
+# 开发调试临时关闭（不推荐长期）
+sudo pfctl -d
+

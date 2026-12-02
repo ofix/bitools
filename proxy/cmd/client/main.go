@@ -1,117 +1,140 @@
 package main
 
 import (
-	"crypto/tls"
+	"context"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"proxy/core"
+	"proxy/core/discovery"
 	"proxy/forward"
 )
 
 func main() {
-	proto := flag.String("proto", "socks5", "socks5 / connect")
+	proxyMethod := flag.String("proxy", "socks5", "socks5 / connect")
 	serverAddr := flag.String("server", "", "remote tunnel server address, empty when -discover=true")
-	transportName := flag.String("transport", "quic", "http2 / ssh2 / quic")
-	discover := flag.Bool("discover", false, "auto discover tunnel server via multicast")
-	discoverTimeout := flag.Int("discover-timeout", 5, "multicast discover timeout(seconds)")
+	tunnelName := flag.String("tunnel", "quic", "http2 / ssh2 / quic")
+	discover := flag.Bool("discover", true, "auto discover tunnel server via multicast")
+	discoverMode := flag.String("discover.mode", string(discovery.ModeMDNS), "discover mode: udp / mdns")
+	discoverTimeout := flag.Int("discover.timeout", 5, "multicast discover timeout(seconds)")
+	ctrlListen := flag.String("ctrl", "127.0.0.1:20000", "control api listen addr")
 
-	// ssh 连接参数
-	sshUser := flag.String("ssh-user", "", "ssh username")
-	sshKeyPath := flag.String("ssh-key", "", "ssh private key file path")
-	sshPass := flag.String("ssh-pass", "", "ssh password")
+	// ssh 初始参数，来自命令行，作为全局默认初始值
+	sshUser := flag.String("ssh.user", "", "ssh username")
+	sshPass := flag.String("ssh.pass", "", "ssh password")
+	sshKeyPath := flag.String("ssh.key", "", "ssh private key file path")
 
 	flag.Parse()
 
-	var targetAddr string
-	if *discover {
-		fmt.Printf("Start multicast discover, timeout: %d s\n", *discoverTimeout)
-		finder, err := core.NewFinder(nil)
+	switcher := core.NewTunnelSwitcher()
+
+	doDiscover := func() ([]*discovery.TunnelAnnounce, error) {
+		fmt.Printf("Run discover, mode=%s, timeout: %d s\n", *discoverMode, *discoverTimeout)
+		var finder discovery.Finder
+		var err error
+		switch *discoverMode {
+		case string(discovery.ModeUDP):
+			finder, err = discovery.NewUDPFinder()
+		case string(discovery.ModeMDNS):
+			finder, err = discovery.NewMdnsFinder()
+		default:
+			return nil, fmt.Errorf("unknown discover mode: %s, support udp/mdns", *discoverMode)
+		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Create finder failed: %v\n", err)
-			os.Exit(1)
+			return nil, err
 		}
-		defer finder.Close()
+		defer finder.Stop()
 
-		annCh := make(chan *core.TunnelAnnounce, 1)
-		errCh := make(chan error, 1)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(*discoverTimeout)*time.Second)
+		defer cancel()
 
-		go func() {
-			ann, err := finder.WaitAnnounce()
-			if err != nil {
-				errCh <- err
-				return
-			}
-			annCh <- ann
-		}()
-
-		select {
-		case <-time.After(time.Duration(*discoverTimeout) * time.Second):
-			fmt.Fprintf(os.Stderr, "Discover timeout, no tunnel server found\n")
-			os.Exit(1)
-		case err := <-errCh:
-			fmt.Fprintf(os.Stderr, "Discover error: %v\n", err)
-			os.Exit(1)
-		case ann := <-annCh:
-			switch *transportName {
-			case "http2":
-				targetAddr = ann.HTTP2Addr
-			case "ssh2":
-				targetAddr = ann.SSH2Addr
-			case "quic":
-				targetAddr = ann.QUICAddr
-			default:
-				fmt.Fprintf(os.Stderr, "unknown transport: %s\n", *transportName)
-				os.Exit(1)
-			}
-			if targetAddr == "" {
-				fmt.Fprintf(os.Stderr, "announce does not contain addr for transport [%s]\n", *transportName)
-				os.Exit(1)
-			}
-			fmt.Printf("Found tunnel server: %s\n", targetAddr)
+		annCh, err := finder.Start(ctx)
+		if err != nil {
+			return nil, err
 		}
-	} else {
+
+		nodeMap := make(map[string]*discovery.TunnelAnnounce)
+	collect:
+		for {
+			select {
+			case <-ctx.Done():
+				break collect
+			case ann, ok := <-annCh:
+				if !ok {
+					break collect
+				}
+				if ann.QUICAddr != "" {
+					nodeMap[ann.QUICAddr] = ann
+				}
+			}
+		}
+		var list []*discovery.TunnelAnnounce
+		for _, v := range nodeMap {
+			list = append(list, v)
+		}
+		fmt.Printf("Discover finished, found %d nodes\n", len(list))
+		return list, nil
+	}
+
+	// 命令行ssh参数，注入ControlServer，作为初始全局默认
+	ctrlSrv := core.NewControlServer(switcher, doDiscover, *sshUser, *sshPass, *sshKeyPath)
+	if err := ctrlSrv.Start(*ctrlListen); err != nil {
+		fmt.Fprintf(os.Stderr, "start control api failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("Control API listen on %s\n", *ctrlListen)
+
+	if !*discover {
+		// CLI直连模式：直接使用flag原始参数建立隧道
 		if *serverAddr == "" {
-			fmt.Fprintf(os.Stderr, "Must set -server or enable -discover=true\n")
+			fmt.Fprintf(os.Stderr, "Must set -server when -discover=false\n")
 			os.Exit(1)
 		}
-		targetAddr = *serverAddr
-		fmt.Printf("Use manual tunnel server addr: %s\n", targetAddr)
+		err := switcher.SetTarget(*serverAddr, *tunnelName, *sshUser, *sshPass, *sshKeyPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "cli create tunnel failed: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("CLI mode: tunnel=%s target=%s\n", *tunnelName, *serverAddr)
+	} else {
+		// 自动发现模式
+		initNodes, err := doDiscover()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "discover failed: %v\n", err)
+		} else {
+			ctrlSrv.SetNodeList(initNodes)
+			if len(initNodes) > 0 {
+				firstNode := initNodes[0]
+				defaultAddr := firstNode.QUICAddr
+				if defaultAddr != "" {
+					// 这里传入命令行ssh初始值，QUIC会忽略ssh参数，无副作用
+					errSet := switcher.SetTarget(defaultAddr, "quic", *sshUser, *sshPass, *sshKeyPath)
+					if errSet != nil {
+						fmt.Fprintf(os.Stderr, "auto select default quic tunnel failed: %v\n", errSet)
+					} else {
+						ctrlSrv.SetCurrent(defaultAddr, "quic")
+						fmt.Printf("auto select first node QUIC tunnel: %s\n", defaultAddr)
+					}
+				}
+			}
+		}
+		fmt.Println("Discover done, you can change tunnel in UI")
 	}
 
-	// 建立底层隧道 transport
-	var t core.Transport
-	var err error
-	switch *transportName {
-	case "http2":
-		// 标准库 tls.Config，移除不存在的 core.TLSConfig
-		tlsCfg := &tls.Config{InsecureSkipVerify: true}
-		t, err = core.NewHTTP2ClientTransport(targetAddr, true, tlsCfg)
-	case "ssh2":
-		t, err = core.NewSSH2ClientTransport(targetAddr, *sshUser, *sshKeyPath, *sshPass)
-	case "quic":
-		tlsCfg := &tls.Config{InsecureSkipVerify: true}
-		t, err = core.NewQUICClientTransport(targetAddr, tlsCfg)
-	default:
-		fmt.Fprintf(os.Stderr, "unknown transport %s\n", *transportName)
-		os.Exit(1)
-	}
+	port, err := forward.ServeProxy(*proxyMethod, switcher)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Create tunnel transport failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Start local proxy failed: %v\n", err)
 		os.Exit(1)
 	}
-
-	// 交给 forward 层：自动判断 Multiplexable，false 自动包装 StreamMux
-	port, err := forward.ServeProxy(*proto, t)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Start local %s proxy failed: %v\n", *proto, err)
-		os.Exit(1)
-	}
-
 	fmt.Printf("LISTEN_PORT=%d\n", port)
 
-	// 永久阻塞
-	select {}
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+	fmt.Println("\nShutting down...")
+	_ = switcher.CloseCurrent()
 }

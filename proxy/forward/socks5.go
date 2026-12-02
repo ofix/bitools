@@ -23,13 +23,13 @@ func ServeSocks5(handler *ProxyHandler) (int, error) {
 				// 如果是 Listener 被关闭，正常退出
 				return
 			}
-			go handleSocks(conn, handler)
+			go handleSocks5(conn, handler)
 		}
 	}()
 	return port, nil
 }
 
-func handleSocks(conn net.Conn, handler *ProxyHandler) {
+func handleSocks5(conn net.Conn, handler *ProxyHandler) {
 	defer conn.Close()
 	buf := make([]byte, 512)
 
@@ -121,7 +121,7 @@ func handleSocks(conn net.Conn, handler *ProxyHandler) {
 		return
 	}
 
-	// ===== 3. 打开隧道流 =====
+	// ===== 打开隧道流 =====
 	ctx := context.Background()
 	stream, err := handler.GetProxyStream(ctx)
 	if err != nil {
@@ -129,7 +129,6 @@ func handleSocks(conn net.Conn, handler *ProxyHandler) {
 		return
 	}
 	// ❗❗ 删除这里的 defer stream.Close()
-
 	raw := []byte(target)
 	if len(raw) > 65535 {
 		_ = stream.Close()
@@ -146,7 +145,7 @@ func handleSocks(conn net.Conn, handler *ProxyHandler) {
 	// 回复 SOCKS5 成功
 	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 
-	// ===== 4. 双向转发 =====
+	// 双向转发
 	var once sync.Once
 	closeStream := func() {
 		once.Do(func() {
