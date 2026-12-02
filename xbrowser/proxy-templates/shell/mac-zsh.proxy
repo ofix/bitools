@@ -1,0 +1,9 @@
+# ========== QUIC SOCKS 代理 port=${port} ==========
+export ALL_PROXY=socks5h://${host}:${port}
+export HTTP_PROXY=socks5://${host}:${port}
+export HTTPS_PROXY=socks5://${host}:${port}
+export NO_PROXY=${bypass}
+# proxychains4 mysql -h 目标 -P3306 -uroot -p
+# 清除
+# unset ALL_PROXY HTTP_PROXY HTTPS_PROXY
+

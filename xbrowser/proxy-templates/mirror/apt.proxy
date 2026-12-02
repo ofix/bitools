@@ -1,0 +1,4 @@
+# 示例：替换源
+sed -i 's/archive.ubuntu.com/${mirror}/g' /etc/apt/sources.list
+apt update
+

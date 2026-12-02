@@ -1,0 +1,3 @@
+go env -w GOPROXY=https://${mirror},direct
+go env -w GOSUMDB=sum.golang.org
+

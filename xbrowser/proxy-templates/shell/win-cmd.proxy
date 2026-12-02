@@ -1,0 +1,13 @@
+:: ========== QUIC SOCKS 代理 port=${port} ==========
+set ALL_PROXY=socks5h://${host}:${port}
+set HTTP_PROXY=socks5://${host}:${port}
+set HTTPS_PROXY=socks5://${host}:${port}
+set NO_PROXY=${bypass}
+:: 交互式TCP工具模板 mysql/redis/psql
+:: proxychains.exe mysql -h 目标 -P3306 -uroot -p
+:: proxychains.exe redis-cli -h 目标 -p 6379
+:: 清除代理
+:: set ALL_PROXY=
+:: set HTTP_PROXY=
+:: set HTTPS_PROXY=
+

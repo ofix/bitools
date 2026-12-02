@@ -1,0 +1,2 @@
+pip config set global.index-url https://${mirror}/simple
+

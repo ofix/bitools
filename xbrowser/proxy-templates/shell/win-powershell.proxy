@@ -1,0 +1,9 @@
+# ========== QUIC SOCKS 代理 port=${port} ==========
+$env:ALL_PROXY="socks5h://${host}:${port}"
+$env:HTTP_PROXY="socks5://${host}:${port}"
+$env:HTTPS_PROXY="socks5://${host}:${port}"
+$env:NO_PROXY="${bypass}"
+# proxychains.exe mysql -h 目标 -P3306 -uroot -p
+# 清除代理：
+# Remove-Item Env:ALL_PROXY,Env:HTTP_PROXY,Env:HTTPS_PROXY
+
