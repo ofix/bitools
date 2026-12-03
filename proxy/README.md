@@ -12,19 +12,22 @@ GOFIPS140=latest CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -
 
 # winddows 下cmd进行编译
 
+```bat
 set CGO_ENABLED=0
 set GOOS=windows
 set GOARCH=amd64
 mkdir bin
 go build -ldflags="-s -w" -o bin\httpd.exe ./cmd/client
-
+```
 # windows 下powershell进行编译
 
+```powershell
 $env:CGO_ENABLED="0"
 $env:GOOS="windows"
 $env:GOARCH="amd64"
 New-Item -ItemType Directory -Force bin
 go build -ldflags="-s -w" -o bin\httpd.exe ./cmd/client
+```
 
 # Linux arm64 客户端
 
@@ -128,4 +131,68 @@ curl -v -x http://127.0.0.1:46121  https://www.baidu.com
 
 # https代理
 curl -v -x https://127.0.0.1:55310 https://www.baidu.com --proxy-insecure
+
+# 麒麟系统放开端口限制
+
+```bash
+# 清空 filter 表
+sudo iptables -F
+sudo iptables -X
+# 设置默认策略
+sudo iptables -P INPUT ACCEPT
+sudo iptables -P FORWARD ACCEPT
+sudo iptables -P OUTPUT ACCEPT
+# 永久生效
+sudo netfilter-persistent save
+$ run-parts: executing /usr/share/netfilter-persistent/plugins.d/15-ip4tables save
+$ run-parts: executing /usr/share/netfilter-persistent/plugins.d/25-ip6tables save
+
+# 查看实时防火墙设置
+sudo iptables -L -n -v
+
+$ Chain INPUT (policy ACCEPT 2571 packets, 255K bytes)
+$  pkts bytes target     prot opt in     out     source               destination         
+
+$ Chain FORWARD (policy ACCEPT 0 packets, 0 bytes)
+$  pkts bytes target     prot opt in     out     source               destination         
+
+$ Chain OUTPUT (policy ACCEPT 2845 packets, 4977K bytes)
+$  pkts bytes target     prot opt in     out     source               destination   
+
+# 查看V4限制
+sudo cat /etc/iptables/rules.v4
+
+# 查看标志位
+sudo systemctl disable --now ufw
+$ Synchronizing state of ufw.service with SysV service script with /lib/systemd/systemd-sysv-install.
+$ Executing: /lib/systemd/systemd-sysv-install disable ufw
+$ Removed /etc/systemd/system/multi-user.target.wants/ufw.service.
+```
+
+# 每次重启后 docker 进程都会重新构建iptables，最终解决方案，等 Docker 启动完成之后，再加载你的 INPUT 放行规则。
+
+```bash
+sudo touch /etc/systemd/system/host-udp-firewall.service
+sudo pluma /etc/systemd/system/host-udp-firewall.service
+
+# host-udp-firewall.service 服务内容
+[Unit]
+Description=Apply host UDP firewall after docker
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c "iptables -I INPUT -s 172.26.0.0/16 -p udp -j ACCEPT"
+
+[Install]
+WantedBy=multi-user.target
+
+# 设置服务开机启动
+sudo systemctl daemon-reload
+sudo systemctl enable host-udp-firewall.service
+
+```
+
+
 

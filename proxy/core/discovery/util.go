@@ -76,6 +76,44 @@ func getLocalIPv4() (net.IP, error) {
 	return ips[0], nil
 }
 
+func GetLocalIPList() ([]net.IP, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var ips []net.IP
+	for _, ifc := range ifaces {
+		// 跳过未启用网卡
+		if ifc.Flags&net.FlagUp == 0 {
+			continue
+		}
+		// macOS 虚拟网卡过滤
+		switch ifc.Name {
+		case "awdl0", "llw0", "utun0", "utun1", "utun2", "utun3":
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := ipnet.IP.To4()
+			if ip == nil || !IsPrivateIPv4(ip) || ip.IsLoopback() {
+				continue
+			}
+			ips = append(ips, ip)
+		}
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no valid private ipv4 for mdns")
+	}
+	return ips, nil
+}
+
 func BuildAnnounceWithPorts(quicPort, h2Port, sshPort int, ver string) (*TunnelAnnounce, error) {
 	lanIP, err := getLocalIPv4()
 	if err != nil {
