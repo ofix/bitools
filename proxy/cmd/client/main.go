@@ -15,11 +15,11 @@ import (
 )
 
 func main() {
-	proxyMethod := flag.String("proxy", "socks5", "socks5 / connect")
+	proxyMethod := flag.String("proxy", "connect", "socks5 / connect")
 	serverAddr := flag.String("server", "", "remote tunnel server address, empty when -discover=true")
 	tunnelName := flag.String("tunnel", "quic", "http2 / ssh2 / quic")
 	discover := flag.Bool("discover", true, "auto discover tunnel server via multicast")
-	discoverMode := flag.String("discover.mode", string(discovery.ModeMDNS), "discover mode: udp / mdns")
+	discoverMode := flag.String("discover.mode", string(discovery.ModeUDP), "discover mode: udp / mdns")
 	discoverTimeout := flag.Int("discover.timeout", 5, "multicast discover timeout(seconds)")
 	ctrlListen := flag.String("ctrl", "127.0.0.1:20000", "control api listen addr")
 

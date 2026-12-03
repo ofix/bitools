@@ -123,3 +123,6 @@ curl --socks5 127.0.0.1:53227 https://www.baidu.com
 # socks5h：域名交给【代理服务端（Linux虚拟机）】远端解析（推荐你这个场景！）
 curl.exe -x socks5h://127.0.0.1:60380 https://www.baidu.com
 
+# http代理
+curl -v -x http://127.0.0.1:46121  https://www.baidu.com
+
