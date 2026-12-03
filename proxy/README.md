@@ -114,3 +114,12 @@ net.core.wmem_max = 8388608
 net.core.wmem_default = 8388608
 sudo sysctl -p
 ```
+
+# windwos下测试代理是否正常
+
+# socks5：域名在【curl本地（Windows）解析】，再走隧道
+curl --socks5 127.0.0.1:53227 https://www.baidu.com
+
+# socks5h：域名交给【代理服务端（Linux虚拟机）】远端解析（推荐你这个场景！）
+curl.exe -x socks5h://127.0.0.1:60380 https://www.baidu.com
+

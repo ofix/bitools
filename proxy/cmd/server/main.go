@@ -30,7 +30,7 @@ type tunnelResult struct {
 
 func main() {
 	flag.StringVar(&tunnelList, "tunnel", "all", "tunnel list: quic,http2,ssh2 or all")
-	flag.StringVar(&discoverMode, "discover", "mdns", "discover mode: broadcast / mdns")
+	flag.StringVar(&discoverMode, "discover", "udp", "discover mode: udp / mdns")
 	flag.StringVar(&basePort, "port", "auto", "base listen port, auto = kernel random scattered ports")
 	flag.BoolVar(&h2Connect, "h2.connect", true, "http2: use H2 CONNECT native multiplex")
 	flag.Parse()
@@ -166,7 +166,7 @@ func main() {
 
 	var announcer discovery.Announcer
 	switch discoverMode {
-	case "broadcast":
+	case "udp":
 		announcer = discovery.NewUDPAnnouncer(ann, 2*time.Second)
 	case "mdns":
 		announcer = discovery.NewMdnsAnnouncer(ann)
