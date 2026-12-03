@@ -35,6 +35,12 @@ func main() {
 	flag.BoolVar(&h2Connect, "h2.connect", true, "http2: use H2 CONNECT native multiplex")
 	flag.Parse()
 
+	// 优先启动CRL/TLS证书服务，提供本地自签名证书和CRL下载，放置和Tunnel三个服务的随机端口碰撞
+	certSrv := core.NewTlsCertServer()
+	if err := certSrv.Start(":18686"); err != nil {
+		panic(err)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

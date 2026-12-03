@@ -10,11 +10,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"fmt"
 	"math/big"
 	"net"
 	"os"
-	"proxy/core/discovery"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -66,25 +64,6 @@ func GenSSHHostSigner() (ssh.Signer, error) {
 }
 
 // //////////////  HTTPS 代理服务器证书  /////////////////
-func GenProxyServerCerts() (cert tls.Certificate, crl []byte, err error) {
-	ipList, err := discovery.GetLocalIPList()
-	if err != nil {
-		return cert, nil, fmt.Errorf("get local ip list: %w", err)
-	}
-	const controlPort = 20000
-	var crlURLs []string
-	for _, ip := range ipList {
-		crlURLs = append(crlURLs, fmt.Sprintf("http://%s:%d/ctrl/crl", ip.String(), controlPort))
-	}
-
-	// 调用你之前的 GenProxyServerLocalTLSCert
-	cert, crl, err = GenProxyServerLocalTLSCert(crlURLs)
-	if err != nil {
-		return cert, nil, fmt.Errorf("GenProxyServerLocalTLSCert: %w", err)
-	}
-	return cert, crl, nil
-}
-
 const (
 	caCertFile     = "httpd.ca.crt"
 	caKeyFile      = "httpd.ca.key"
@@ -94,17 +73,18 @@ const (
 
 // GenProxyServerLocalTLSCert
 // crlURLs：多个 CRL 分发地址，A 启动时传入当前有效的地址列表
-func GenProxyServerLocalTLSCert(crlURLs []string) (tls.Certificate, []byte, error) {
+// 返回：tls证书、crl、caPem、serverPem、err
+func GenProxyServerLocalTLSCert(crlURLs []string) (tlsCert tls.Certificate, crl []byte, caPem []byte, serverPem []byte, err error) {
 	// 每次启动直接新建，不再判断文件是否存在
 	// 1. 生成 CA
 	caPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 	caSerialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
 	caSerial, err := rand.Int(rand.Reader, caSerialLimit)
 	if err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 
 	caTemplate := x509.Certificate{
@@ -122,31 +102,31 @@ func GenProxyServerLocalTLSCert(crlURLs []string) (tls.Certificate, []byte, erro
 	}
 	caDer, err := x509.CreateCertificate(rand.Reader, &caTemplate, &caTemplate, &caPriv.PublicKey, caPriv)
 	if err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 
-	// 覆盖写入 CA
-	caPem := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDer})
+	caPem = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDer})
+	// 保留原有写文件逻辑，兼容旧代码
 	if err := os.WriteFile(caCertFile, caPem, 0644); err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 	caKeyDer, err := x509.MarshalECPrivateKey(caPriv)
 	if err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 	caKeyPem := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: caKeyDer})
 	if err := os.WriteFile(caKeyFile, caKeyPem, 0600); err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 
 	// 2. 签发 proxy 本地服务证书
 	serverPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 	svSerial, err := rand.Int(rand.Reader, caSerialLimit)
 	if err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 
 	serverTemplate := x509.Certificate{
@@ -167,29 +147,33 @@ func GenProxyServerLocalTLSCert(crlURLs []string) (tls.Certificate, []byte, erro
 
 	serverDer, err := x509.CreateCertificate(rand.Reader, &serverTemplate, &caTemplate, &serverPriv.PublicKey, caPriv)
 	if err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 
-	svPem := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverDer})
-	if err := os.WriteFile(serverCertFile, svPem, 0644); err != nil {
-		return tls.Certificate{}, nil, err
+	serverPem = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverDer})
+	if err := os.WriteFile(serverCertFile, serverPem, 0644); err != nil {
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 	svKeyDer, err := x509.MarshalECPrivateKey(serverPriv)
 	if err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 	svKeyPem := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: svKeyDer})
 	if err := os.WriteFile(serverKeyFile, svKeyPem, 0600); err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 
-	certPair, err := tls.X509KeyPair(svPem, svKeyPem)
+	certPair, err := tls.X509KeyPair(serverPem, svKeyPem)
 	if err != nil {
-		return tls.Certificate{}, nil, err
+		return tls.Certificate{}, nil, nil, nil, err
 	}
 
 	crlBytes, err := generateCRL(&caTemplate, caPriv)
-	return certPair, crlBytes, nil
+	if err != nil {
+		return tls.Certificate{}, nil, nil, nil, err
+	}
+
+	return certPair, crlBytes, caPem, serverPem, nil
 }
 
 // generateCRL 生成空吊销列表
