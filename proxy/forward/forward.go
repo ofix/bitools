@@ -58,6 +58,8 @@ func ServeProxy(method string, sw *core.TunnelSwitcher) (int, error) {
 		return ServeSocks5(handler)
 	case "connect":
 		return ServeConnect(handler)
+	case "connect-tls": // 新增：HTTPS代理 / CONNECT-over-TLS
+		return ServeConnectTLS(handler)
 	default:
 		return 0, fmt.Errorf("unsupported proxy protocol %s", method)
 	}

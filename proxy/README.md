@@ -126,3 +126,6 @@ curl.exe -x socks5h://127.0.0.1:60380 https://www.baidu.com
 # http代理
 curl -v -x http://127.0.0.1:46121  https://www.baidu.com
 
+# https代理
+curl -v -x https://127.0.0.1:55310 https://www.baidu.com --proxy-insecure
+

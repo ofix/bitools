@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	proxyMethod := flag.String("proxy", "connect", "socks5 / connect")
+	proxyMethod := flag.String("proxy", "connect-tls", "socks5 / connect / connect-tls")
 	serverAddr := flag.String("server", "", "remote tunnel server address, empty when -discover=true")
 	tunnelName := flag.String("tunnel", "quic", "http2 / ssh2 / quic")
 	discover := flag.Bool("discover", true, "auto discover tunnel server via multicast")
@@ -133,6 +133,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Start local proxy failed: %v\n", err)
 		os.Exit(1)
 	}
+	fmt.Printf("Proxy Method: %s\n", *proxyMethod)
 	fmt.Printf("LISTEN_PORT=%d\n", port)
 
 	sigCh := make(chan os.Signal, 1)
