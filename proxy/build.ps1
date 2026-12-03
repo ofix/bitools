@@ -1,8 +1,7 @@
 <#
 .SYNOPSIS
 交叉编译脚本
---os 支持简写 linux / mac / windows
-不传 -Os 编译全部平台；不传 -Role 编译 server + client
+不传 -Os 编译全部平台，产物自动带平台后缀；指定 -Os 单平台不带后缀
 #>
 param(
     [string]$Os = "",
@@ -16,7 +15,6 @@ $ErrorActionPreference = "Stop"
 $ALL_PLATFORMS = @("linux-arm64","darwin-arm64","windows-amd64")
 $ALL_ROLES = @("server","client")
 
-# 简写别名映射
 $aliasMap = @{
     "linux"   = "linux-arm64"
     "mac"     = "darwin-arm64"
@@ -28,9 +26,10 @@ $platMap = @{
     "windows-amd64"  = @{ GOOS="windows"; GOARCH="amd64" }
 }
 
-# 解析平台
+$FULL_BUILD = $false
 if ([string]::IsNullOrWhiteSpace($Os)) {
     $buildPlats = $ALL_PLATFORMS
+    $FULL_BUILD = $true
 } else {
     $realPlat = $Os
     if ($aliasMap.ContainsKey($Os)) {
@@ -43,7 +42,6 @@ if ([string]::IsNullOrWhiteSpace($Os)) {
     $buildPlats = @($realPlat)
 }
 
-# 解析角色
 if ([string]::IsNullOrWhiteSpace($Role)) {
     $buildRoles = $ALL_ROLES
 } else {
@@ -94,13 +92,23 @@ foreach ($plat in $buildPlats) {
         }
         if ($r -eq "server") {
             $src = "./cmd/server"
-            $binName = "proxy.server"
+            $base = "proxy.server"
         } else {
             $src = "./cmd/client"
+            $base = "httpd"
+        }
+
+        if ($FULL_BUILD) {
             if ($gos -eq "windows") {
-                $binName = "httpd.exe"
+                $binName = "$base.$plat.exe"
             } else {
-                $binName = "httpd"
+                $binName = "$base.$plat"
+            }
+        } else {
+            if ($gos -eq "windows") {
+                $binName = "$base.exe"
+            } else {
+                $binName = "$base"
             }
         }
         $outPath = Join-Path $OutputDir $binName
@@ -110,9 +118,14 @@ foreach ($plat in $buildPlats) {
 
 if ($BuildTest) {
     Write-Host "`n👉 编译 test (darwin-arm64)" -ForegroundColor Yellow
-    $testOut = Join-Path $OutputDir "test"
+    if ($FULL_BUILD) {
+        $testBin = "test.darwin-arm64"
+    } else {
+        $testBin = "test"
+    }
+    $testOut = Join-Path $OutputDir $testBin
     Build-One -srcPath "./cmd/test" -outFile $testOut -goos "darwin" -goarch "arm64"
 }
 
-Write-Host "`n🎉 编译结束，输出目录：$OutputDir" -ForegroundColor Green
+Write-Host "`n编译结束，输出目录：$OutputDir" -ForegroundColor Green
 Get-ChildItem $OutputDir

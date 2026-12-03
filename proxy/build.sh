@@ -7,11 +7,10 @@ OS_ARG=""
 ROLE=""
 BUILD_TEST="0"
 
-# 原始完整平台列表
 ALL_PLATFORMS=("linux-arm64" "darwin-arm64" "windows-amd64")
 ALL_ROLES=("server" "client")
 
-# 别名映射：简写 -> 完整平台名
+# 简写别名映射
 declare -A alias_map
 alias_map["linux"]="linux-arm64"
 alias_map["mac"]="darwin-arm64"
@@ -33,25 +32,20 @@ Usage: $0 [OPTIONS]
 
 Options:
   --os PLATFORM         平台简写：linux | mac | windows
-                        不传：编译全部平台
+                        不传：编译全部平台，产物带平台后缀
   --role ROLE           角色：server | client
                         不传：同时编译 server + client
   -o DIR                输出目录，默认 ./bin
   --nofips              关闭 GOFIPS140=latest
-  --test                额外编译 test 程序(darwin-arm64)
+  --test                额外编译 test 程序
   -h, --help            帮助
 
 Examples:
-# 无参：全部平台 + server+client
+# 无参：全平台编译，文件名带平台后缀
 ./build.sh
 
-# 简写 linux
-./build.sh --os linux
-
-# 简写 mac
-./build.sh --os mac --role server
-
-# 简写 windows
+# 指定单平台编译，产物不带后缀
+./build.sh --os linux --role server
 ./build.sh --os windows --role client
 EOF
 }
@@ -91,17 +85,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# 解析平台
+# 解析平台列表
+FULL_BUILD="0"
 if [[ -z "${OS_ARG}" ]]; then
   BUILD_PLATFORMS=("${ALL_PLATFORMS[@]}")
+  FULL_BUILD="1"
 else
-  # 先查别名
   if [[ -v alias_map[${OS_ARG}] ]]; then
     real_plat="${alias_map[${OS_ARG}]}"
   else
     real_plat="${OS_ARG}"
   fi
-  # 校验是否合法完整平台
   if [[ ! -v map_goos[${real_plat}] ]]; then
     echo "❌ 非法平台 '${OS_ARG}'，可选简写：linux mac windows"
     exit 1
@@ -109,7 +103,7 @@ else
   BUILD_PLATFORMS=("${real_plat}")
 fi
 
-# 解析角色
+# 解析角色列表
 if [[ -z "${ROLE}" ]]; then
   BUILD_ROLES=("${ALL_ROLES[@]}")
 else
@@ -146,7 +140,7 @@ build() {
   echo "✅ 完成: ${out}"
 }
 
-# 双重循环编译
+# 遍历编译
 for plat in "${BUILD_PLATFORMS[@]}"; do
   gos="${map_goos[$plat]}"
   garch="${map_goarch[$plat]}"
@@ -156,26 +150,45 @@ for plat in "${BUILD_PLATFORMS[@]}"; do
       echo "⏭ 跳过：windows 不支持 server"
       continue
     fi
+
     if [[ "${r}" == "server" ]]; then
       src="./cmd/server"
-      bin="proxy.server"
+      base="proxy.server"
     else
       src="./cmd/client"
+      base="httpd"
+    fi
+
+    if [[ "${FULL_BUILD}" == "1" ]]; then
+      # 全量编译，加后缀
       if [[ "${gos}" == "windows" ]]; then
-        bin="httpd.exe"
+        bin="${base}.${plat}.exe"
       else
-        bin="httpd"
+        bin="${base}.${plat}"
+      fi
+    else
+      # 指定单平台，原名
+      if [[ "${gos}" == "windows" ]]; then
+        bin="${base}.exe"
+      else
+        bin="${base}"
       fi
     fi
+
     build "${src}" "${OUTPUT_DIR}/${bin}" "${gos}" "${garch}"
   done
 done
 
-# 可选 test
+# test 程序
 if [[ "${BUILD_TEST}" == "1" ]]; then
   echo -e "\n👉 编译 test (darwin-arm64)"
-  build "./cmd/test" "${OUTPUT_DIR}/test" "darwin" "arm64"
+  if [[ "${FULL_BUILD}" == "1" ]]; then
+    test_bin="test.darwin-arm64"
+  else
+    test_bin="test"
+  fi
+  build "./cmd/test" "${OUTPUT_DIR}/${test_bin}" "darwin" "arm64"
 fi
 
-echo -e "\n🎉 全部编译完成，输出目录：${OUTPUT_DIR}"
+echo -e "\n 全部编译完成，输出目录：${OUTPUT_DIR}"
 ls -lh "${OUTPUT_DIR}"
