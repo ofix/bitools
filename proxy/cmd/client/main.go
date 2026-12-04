@@ -23,9 +23,8 @@ func main() {
 	discoverTimeout := flag.Int("discover.timeout", 5, "multicast discover timeout(seconds)")
 	ctrlListen := flag.String("ctrl", "127.0.0.1:20000", "control api listen addr")
 
-	// ssh 初始参数，来自命令行，作为全局默认初始值
-	sshUser := flag.String("ssh.user", "", "ssh username")
-	sshPass := flag.String("ssh.pass", "", "ssh password")
+	sshUser := flag.String("ssh.user", "greatwall", "ssh username")
+	sshPass := flag.String("ssh.pass", "~1qa12ws", "ssh password")
 	sshKeyPath := flag.String("ssh.key", "", "ssh private key file path")
 
 	flag.Parse()
@@ -80,7 +79,9 @@ func main() {
 		return list, nil
 	}
 
-	// 命令行ssh参数，注入ControlServer，作为初始全局默认
+	// 证书变量，给 connect-tls 使用
+	var proxyCert *core.ProxyCertBundle
+
 	ctrlSrv := core.NewControlServer(switcher, doDiscover, *sshUser, *sshPass, *sshKeyPath)
 	if err := ctrlSrv.Start(*ctrlListen); err != nil {
 		fmt.Fprintf(os.Stderr, "start control api failed: %v\n", err)
@@ -89,7 +90,6 @@ func main() {
 	fmt.Printf("Control API listen on %s\n", *ctrlListen)
 
 	if !*discover {
-		// CLI直连模式：直接使用flag原始参数建立隧道
 		if *serverAddr == "" {
 			fmt.Fprintf(os.Stderr, "Must set -server when -discover=false\n")
 			os.Exit(1)
@@ -101,7 +101,6 @@ func main() {
 		}
 		fmt.Printf("CLI mode: tunnel=%s target=%s\n", *tunnelName, *serverAddr)
 	} else {
-		// 自动发现模式
 		initNodes, err := doDiscover()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "discover failed: %v\n", err)
@@ -109,12 +108,23 @@ func main() {
 			ctrlSrv.SetNodeList(initNodes)
 			if len(initNodes) > 0 {
 				firstNode := initNodes[0]
-				fmt.Printf("[discover] selected first node, QUICAddr=%s, HTTP2Addr=%s, SSH2Addr=%s\n",
-					firstNode.QUICAddr, firstNode.HTTP2Addr, firstNode.SSH2Addr)
+				fmt.Printf("[discover] selected first node, QUICAddr=%s, CertServerAddr=%s\n",
+					firstNode.QUICAddr, firstNode.CertServerAddr)
+
+				// 拉代理证书，只有 connect-tls 需要
+				if *proxyMethod == "connect-tls" && firstNode.CertServerAddr != "" {
+					fmt.Printf("[cert] fetch proxy cert from %s\n", firstNode.CertServerAddr)
+					bundle, err := core.FetchProxyCerts(firstNode.CertServerAddr)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "fetch proxy cert failed: %v\n", err)
+						os.Exit(1)
+					}
+					proxyCert = bundle
+					fmt.Println("[cert] proxy cert loaded")
+				}
+
 				defaultAddr := firstNode.QUICAddr
-				fmt.Printf("[discover] use default tunnel addr: %s\n", defaultAddr)
 				if defaultAddr != "" {
-					// 这里传入命令行ssh初始值，QUIC会忽略ssh参数，无副作用
 					errSet := switcher.SetTarget(defaultAddr, "quic", *sshUser, *sshPass, *sshKeyPath)
 					if errSet != nil {
 						fmt.Fprintf(os.Stderr, "auto select default quic tunnel failed: %v\n", errSet)
@@ -127,6 +137,13 @@ func main() {
 		}
 		fmt.Println("Discover done, you can change tunnel in UI")
 	}
+
+	// 关键修复：不为 nil 才取证书
+	if *proxyMethod == "connect-tls" && proxyCert == nil {
+		fmt.Fprintf(os.Stderr, "Get Proxy Tls Cert failed!\n")
+		os.Exit(1)
+	}
+	forward.SetHttpsProxyTLSCert(proxyCert)
 
 	port, err := forward.ServeProxy(*proxyMethod, switcher)
 	if err != nil {

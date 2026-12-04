@@ -50,6 +50,7 @@ type UDPAnnouncer struct {
 	baseSSH      string
 	baseQUICPort string
 	version      string
+	certServer   string
 
 	period  time.Duration
 	senders []*singleSender
@@ -66,6 +67,7 @@ func NewUDPAnnouncer(ann *TunnelAnnounce, period time.Duration) *UDPAnnouncer {
 		baseH2:       ann.HTTP2Addr,
 		baseSSH:      ann.SSH2Addr,
 		baseQUICPort: extractPort(ann.QUICAddr),
+		certServer:   ann.CertServerAddr,
 		version:      ann.Version,
 		period:       period,
 		stopCh:       make(chan struct{}),
@@ -167,10 +169,11 @@ func (a *UDPAnnouncer) loop() {
 
 			for _, s := range senderList {
 				ann := TunnelAnnounce{
-					HTTP2Addr: a.baseH2,
-					SSH2Addr:  a.baseSSH,
-					QUICAddr:  net.JoinHostPort(s.ifIP.String(), s.port),
-					Version:   s.ver,
+					HTTP2Addr:      a.baseH2,
+					SSH2Addr:       a.baseSSH,
+					QUICAddr:       net.JoinHostPort(s.ifIP.String(), s.port),
+					CertServerAddr: a.certServer,
+					Version:        s.ver,
 				}
 				payload, err := ann.Marshal()
 				if err != nil {

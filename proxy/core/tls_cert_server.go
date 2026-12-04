@@ -2,6 +2,8 @@ package core
 
 import (
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,11 +11,12 @@ import (
 	"sync"
 )
 
-// CertBundle 缓存证书、CRL、CA 根证书
+// CertBundle 缓存证书、CRL、CA 根证书 + 私钥
 type CertBundle struct {
 	TLSCert    tls.Certificate
 	CRLDer     []byte
 	ServerCert []byte
+	ServerKey  []byte // 新增：私钥 PEM
 	RootCA     []byte
 }
 
@@ -31,7 +34,6 @@ func NewTlsCertServer() *TlsCertServer {
 
 // Start 启动，addr 例如 ":20000"
 func (s *TlsCertServer) Start(addr string) error {
-	// 生成 crl 的混淆后缀，证书 CRL 分发点使用
 	crlObfPath, err := EncryptURL("crl")
 	if err != nil {
 		return fmt.Errorf("encode crl path: %w", err)
@@ -42,14 +44,14 @@ func (s *TlsCertServer) Start(addr string) error {
 		return fmt.Errorf("get local ip list: %w", err)
 	}
 
-	// 全部拼带混淆后缀的 CRL 地址，写入证书
 	var crlURLs []string
 	for _, ip := range ipList {
 		crlURLs = append(crlURLs, fmt.Sprintf("http://%s%s/%s", ip.String(), addr, crlObfPath))
+		fmt.Printf("[proxy.server] crl server: %s\n", fmt.Sprintf("http://%s%s/%s", ip.String(), addr, crlObfPath))
 	}
 
-	// 生成证书链
-	tlsCert, crlDer, caPem, serverPem, err := GenProxyServerLocalTLSCert(crlURLs)
+	// GenProxyServerLocalTLSCert 修改：返回 serverKeyPem []byte
+	tlsCert, crlDer, caPem, serverPem, serverKeyPem, err := GenProxyServerLocalTLSCert(crlURLs)
 	if err != nil {
 		return fmt.Errorf("gen proxy tls cert: %w", err)
 	}
@@ -59,6 +61,7 @@ func (s *TlsCertServer) Start(addr string) error {
 		TLSCert:    tlsCert,
 		CRLDer:     crlDer,
 		ServerCert: serverPem,
+		ServerKey:  serverKeyPem,
 		RootCA:     caPem,
 	}
 	s.mu.Unlock()
@@ -84,12 +87,37 @@ func (s *TlsCertServer) Start(addr string) error {
 		case "crl":
 			w.Header().Set("Content-Type", "application/pkix-crl")
 			_, _ = w.Write(b.CRLDer)
-		case "server_cert":
-			w.Header().Set("Content-Type", "application/x-pem-file")
-			_, _ = w.Write(b.ServerCert)
-		case "ca":
-			w.Header().Set("Content-Type", "application/x-pem-file")
-			_, _ = w.Write(b.RootCA)
+
+		case "tls_certs":
+			// 先组装明文 json 内容（这里 cert/key/ca 直接 base64，不套 EncryptURL）
+			plainObj := map[string]string{
+				"cert": string(b.ServerCert),
+				"key":  string(b.ServerKey),
+				"ca":   string(b.RootCA),
+			}
+
+			// 序列化为明文 json
+			plainJSON, err := json.Marshal(plainObj)
+			if err != nil {
+				http.Error(w, "json marshal failed", http.StatusInternalServerError)
+				return
+			}
+
+			// 整体混淆打包
+			encPacket, err := EncryptData(plainJSON)
+			if err != nil {
+				http.Error(w, "encrypt data failed", http.StatusInternalServerError)
+				return
+			}
+
+			// 包进外层 json，只放一个字段
+			out := map[string]string{
+				"_": base64.StdEncoding.EncodeToString(encPacket),
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(out)
+
 		default:
 			http.Error(w, "unknown resource", http.StatusNotFound)
 		}

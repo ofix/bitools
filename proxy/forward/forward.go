@@ -17,6 +17,13 @@ type ProxyHandler struct {
 	muxMap map[core.Tunnel]*core.StreamMux
 }
 
+var proxyCert *core.ProxyCertBundle
+
+// SetHttpsProxyTLSCert 在启动 ServeProxy 之前调用，给 connect-tls 用
+func SetHttpsProxyTLSCert(cert *core.ProxyCertBundle) {
+	proxyCert = cert
+}
+
 func NewProxyHandler(sw *core.TunnelSwitcher) *ProxyHandler {
 	return &ProxyHandler{
 		sw:     sw,
@@ -59,7 +66,10 @@ func ServeProxy(method string, sw *core.TunnelSwitcher) (int, error) {
 	case "connect":
 		return ServeConnect(handler)
 	case "connect-tls": // 新增：HTTPS代理 / CONNECT-over-TLS
-		return ServeConnectTLS(handler)
+		if proxyCert == nil {
+			return 0, fmt.Errorf("connect-tls requires certificate, call SetHttpsProxyTLSCert first")
+		}
+		return ServeConnectTLS(handler, proxyCert)
 	default:
 		return 0, fmt.Errorf("unsupported proxy protocol %s", method)
 	}

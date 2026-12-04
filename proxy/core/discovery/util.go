@@ -114,16 +114,17 @@ func GetLocalIPList() ([]net.IP, error) {
 	return ips, nil
 }
 
-func BuildAnnounceWithPorts(quicPort, h2Port, sshPort int, ver string) (*TunnelAnnounce, error) {
+func BuildAnnounceWithPorts(quicPort, h2Port, sshPort, certServerPort int, ver string) (*TunnelAnnounce, error) {
 	lanIP, err := getLocalIPv4()
 	if err != nil {
 		return nil, err
 	}
 	return &TunnelAnnounce{
-		QUICAddr:  net.JoinHostPort(lanIP.String(), strconv.Itoa(quicPort)),
-		HTTP2Addr: net.JoinHostPort(lanIP.String(), strconv.Itoa(h2Port)),
-		SSH2Addr:  net.JoinHostPort(lanIP.String(), strconv.Itoa(sshPort)),
-		Version:   ver,
+		QUICAddr:       net.JoinHostPort(lanIP.String(), strconv.Itoa(quicPort)),
+		HTTP2Addr:      net.JoinHostPort(lanIP.String(), strconv.Itoa(h2Port)),
+		SSH2Addr:       net.JoinHostPort(lanIP.String(), strconv.Itoa(sshPort)),
+		CertServerAddr: net.JoinHostPort(lanIP.String(), strconv.Itoa(certServerPort)),
+		Version:        ver,
 	}, nil
 }
 

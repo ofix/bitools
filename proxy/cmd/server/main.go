@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,9 +36,13 @@ func main() {
 	flag.BoolVar(&h2Connect, "h2.connect", true, "http2: use H2 CONNECT native multiplex")
 	flag.Parse()
 
+	// 用来存端口，不再直接操作ann
+	var quicPort, h2Port, sshPort, tlsServerPort int
+	tlsServerPort = 18686
+
 	// 优先启动CRL/TLS证书服务，提供本地自签名证书和CRL下载，放置和Tunnel三个服务的随机端口碰撞
 	certSrv := core.NewTlsCertServer()
-	if err := certSrv.Start(":18686"); err != nil {
+	if err := certSrv.Start(":" + strconv.Itoa(tlsServerPort)); err != nil {
 		panic(err)
 	}
 
@@ -90,9 +95,6 @@ func main() {
 
 	resultCh := make(chan tunnelResult, len(runList))
 	var wg sync.WaitGroup
-
-	// 用来存端口，不再直接操作ann
-	var quicPort, h2Port, sshPort int
 
 	for _, name := range runList {
 		tunnel, ok := tunnelMap[name]
@@ -160,15 +162,15 @@ func main() {
 		}
 	}
 
-	// ========== 核心改动：收集完端口，交给 discovery 内部拼接IP:port 生成 ann ==========
-	ann, err := discovery.BuildAnnounceWithPorts(quicPort, h2Port, sshPort, "1.0.0")
+	// 收集完端口，交给 discovery 内部拼接IP:port 生成 ann
+	ann, err := discovery.BuildAnnounceWithPorts(quicPort, h2Port, sshPort, tlsServerPort, "1.0.0")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "build announce failed: %v\n", err)
 		os.Exit(1)
 	}
 
 	// 打印给你看
-	fmt.Printf("quic: %s, http2: %s, ssh2: %s\n", ann.QUICAddr, ann.HTTP2Addr, ann.SSH2Addr)
+	fmt.Printf("quic: %s, http2: %s, ssh2: %s, cert_server: %s\n", ann.QUICAddr, ann.HTTP2Addr, ann.SSH2Addr, ann.CertServerAddr)
 
 	var announcer discovery.Announcer
 	switch discoverMode {

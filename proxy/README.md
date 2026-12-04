@@ -183,10 +183,11 @@ Wants=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c "iptables -I INPUT -s 172.26.0.0/16 -p udp -j ACCEPT"
+ExecStart=/bin/bash -c "iptables -I INPUT -s 172.26.0.0/16 -p udp -j ACCEPT; iptables -I INPUT -s 172.26.0.0/16 -p tcp --dport 18686 -j ACCEPT"
 
 [Install]
 WantedBy=multi-user.target
+
 
 # 设置服务开机启动
 sudo systemctl daemon-reload

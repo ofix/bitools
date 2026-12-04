@@ -308,3 +308,121 @@ func tryDecode(seg string, seed byte, pool string) (string, bool) {
 	// 3.7 取出路由明文
 	return string(body[5 : 5+routeLen]), true
 }
+
+// /////////////////////  数据加密   /////////////////////////////////
+// shuffleTable 根据 seed 生成一个 256 字节置换表，和 EncryptURL 的 tableOf 同源思路
+func shuffleTable(seed byte) []byte {
+	t := make([]byte, 256)
+	for i := range t {
+		t[i] = byte(i)
+	}
+	s := int(seed)*113 + 7
+	for i := 255; i > 0; i-- {
+		s = (s*17 + 13) % 256
+		t[i], t[s] = t[s], t[i]
+	}
+	return t
+}
+
+// reverseTable 生成反置换表
+func reverseTable(tbl []byte) []byte {
+	rev := make([]byte, 256)
+	for src, dst := range tbl {
+		rev[dst] = byte(src)
+	}
+	return rev
+}
+
+// EncryptData 和 EncryptURL 设计对齐：随机 nonce + 置换混淆 + mask 异或 + 校验
+func EncryptData(raw []byte) ([]byte, error) {
+	dataLen := len(raw)
+	if dataLen > 0xFFFFFFFF {
+		return nil, errors.New("EncryptData: too large")
+	}
+
+	nonce := make([]byte, 4)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	seed := nonce[0]
+
+	// 生成和 seed 绑定的置换表，每次不同 nonce 置换顺序不一样
+	shuffle := shuffleTable(seed)
+
+	// 包结构：nonce(4) | len(4 BE) | payload | sum(2)
+	payload := make([]byte, 0, 4+4+dataLen+2)
+	payload = append(payload, nonce...)
+
+	var lenBuf [4]byte
+	lenBuf[0] = byte(dataLen >> 24)
+	lenBuf[1] = byte(dataLen >> 16)
+	lenBuf[2] = byte(dataLen >> 8)
+	lenBuf[3] = byte(dataLen)
+	payload = append(payload, lenBuf[:]...)
+
+	// 第一步：置换混淆
+	shuffled := make([]byte, dataLen)
+	for i, b := range raw {
+		shuffled[i] = shuffle[b]
+	}
+	payload = append(payload, shuffled...)
+
+	// 累加校验和
+	var sum uint16
+	for _, b := range payload {
+		sum += uint16(b)
+	}
+	payload = append(payload, byte(sum>>8), byte(sum&0xff))
+
+	// 第二步：mask 异或，和 EncryptURL 同源
+	for i := range payload {
+		payload[i] ^= mask[i%len(mask)]
+	}
+
+	return payload, nil
+}
+
+// DecryptData 反向：mask 还原 → 校验和校验 → 反置换 → 原始数据
+func DecryptData(packet []byte) ([]byte, bool) {
+	// 最小包：nonce(4)+len(4)+sum(2) = 10
+	if len(packet) < 10 {
+		return nil, false
+	}
+
+	// 先把 mask 异或还原
+	body := make([]byte, len(packet))
+	copy(body, packet)
+	for i := range body {
+		body[i] ^= mask[i%len(mask)]
+	}
+
+	// 读出长度
+	dataLen := uint32(body[4])<<24 | uint32(body[5])<<16 | uint32(body[6])<<8 | uint32(body[7])
+	expectedTotal := 4 + 4 + int(dataLen) + 2
+	if len(body) != expectedTotal {
+		return nil, false
+	}
+
+	// 校验和
+	gotSum := uint16(body[expectedTotal-2])<<8 | uint16(body[expectedTotal-1])
+	var calcSum uint16
+	for _, b := range body[:expectedTotal-2] {
+		calcSum += uint16(b)
+	}
+	if calcSum != gotSum {
+		return nil, false
+	}
+
+	seed := body[0]
+	shuffle := shuffleTable(seed)
+	unshuffle := reverseTable(shuffle)
+
+	// 取出置换后的内容，反置换
+	shuffledPart := body[8 : 8+dataLen]
+	plain := make([]byte, dataLen)
+	for i, b := range shuffledPart {
+		plain[i] = unshuffle[b]
+	}
+
+	return plain, true
+}
