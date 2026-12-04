@@ -83,15 +83,24 @@ func GetLocalIPList() ([]net.IP, error) {
 	}
 	var ips []net.IP
 	for _, ifc := range ifaces {
-		// 跳过未启用网卡
 		if ifc.Flags&net.FlagUp == 0 {
 			continue
 		}
-		// macOS 虚拟网卡过滤
+
+		// 过滤列表：macOS 虚拟网卡 + 无线网卡名字特征
 		switch ifc.Name {
 		case "awdl0", "llw0", "utun0", "utun1", "utun2", "utun3":
 			continue
 		}
+		// 前缀匹配无线网卡
+		name := ifc.Name
+		if strings.HasPrefix(name, "wlan") ||
+			strings.HasPrefix(name, "wlp") ||
+			strings.HasPrefix(name, "WLAN") ||
+			strings.HasPrefix(name, "Wi-Fi") {
+			continue
+		}
+
 		addrs, err := ifc.Addrs()
 		if err != nil {
 			continue
