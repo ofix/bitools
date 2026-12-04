@@ -200,8 +200,12 @@ func generateCRL(caCert *x509.Certificate, caPriv crypto.Signer) ([]byte, error)
 
 	crlTemplate := &x509.RevocationList{
 		Number:     crlNumber,
+		ThisUpdate: time.Now(), // 【关键修复】必须指定当前时间
 		NextUpdate: time.Now().Add(30 * 24 * time.Hour),
+		// 【建议添加】显式指定 Issuer，虽然有些系统能从签名证书推断，但显式指定更稳妥
+		Issuer: caCert.Subject,
 	}
+
 	crlDer, err := x509.CreateRevocationList(rand.Reader, crlTemplate, caCert, caPriv)
 	if err != nil {
 		return nil, err
