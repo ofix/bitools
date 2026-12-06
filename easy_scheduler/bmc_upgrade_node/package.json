@@ -1,0 +1,8 @@
+{
+    "name": "bmc-upgrade-node",
+    "version": "1.0.0",
+    "scripts": {
+        "start": "node main.js",
+        "bench": "node test/bench.js"
+    }
+}
