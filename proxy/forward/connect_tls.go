@@ -3,17 +3,57 @@ package forward
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"log"
 	"math"
 	"net"
+	"proxy/core"
 	"strings"
 	"sync"
 	"time"
 )
 
 // ServeConnectTLS 仅在外部传入证书时可用，无证书直接报错
+func ServeConnectTLS(handler *ProxyHandler, certBundle *core.ProxyCertBundle) (int, error) {
+	if certBundle == nil {
+		return 0, fmt.Errorf("connect-tls requires certificate from discovery server, no cert provided")
+	}
+
+	// 从 PEM 解析证书密钥对
+	certPair, err := tls.X509KeyPair(certBundle.CertPem, certBundle.KeyPem)
+	if err != nil {
+		return 0, fmt.Errorf("load x509 key pair: %w", err)
+	}
+
+	tlsConf := &tls.Config{
+		Certificates: []tls.Certificate{certPair},
+		MinVersion:   tls.VersionTLS12,
+		ClientAuth:   tls.NoClientCert,
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	tlsLn := tls.NewListener(ln, tlsConf)
+
+	go func() {
+		for {
+			conn, err := tlsLn.Accept()
+			if err != nil {
+				log.Printf("[TLS-CONNECT] accept loop exit: %v", err)
+				return
+			}
+			go handleConnectTLS(conn, handler)
+		}
+	}()
+	return port, nil
+}
+
 func handleConnectTLS(client net.Conn, handler *ProxyHandler) {
 	// 整体超时保护，避免半开连接无限期挂住
 	client.SetDeadline(time.Now().Add(5 * time.Minute))

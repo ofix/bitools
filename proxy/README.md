@@ -196,4 +196,40 @@ sudo systemctl enable host-udp-firewall.service
 ```
 
 
+# 使用 PowerShell 批量删除CA垃圾证书
+由于你的 CA 证书 CN 是 httpd-root-ca，我们可以直接通过名称匹配来批量删除。
+操作步骤：
+按 Win + X，选择 Windows PowerShell (管理员) 或 终端 (管理员)。
+先查找（确认要删除的目标）：
+运行以下命令，列出所有 CN 包含 httpd-root-ca 的根证书：
+```powershell
+Get-ChildItem -Path Cert:\LocalMachine\Root | Where-Object { $_.Subject -like "*httpd-root-ca*" } | Format-Table Thumbprint, Subject, NotBefore
+```
+```shell
+# 输出如下
 
+Thumbprint                               Subject                        NotBefore
+----------                               -------                        ---------
+F7DD02873758231DD0356BE03B8517B2DE8C9A64 CN=httpd-root-ca, O=bitools-CA 2026/12/4 16:34:27
+D620FE5E7ABDD0D3629F7B2E0F514019A1807CDF CN=httpd-root-ca, O=bitools-CA 2026/12/4 16:18:16
+B52515D0603F7A8CD5FA5E409EE1E0AC09556F53 CN=httpd-root-ca, O=bitools-CA 2026/12/3 11:26:40
+5B7DB7DCF3A5FF1476D1E18A32625620E13B177C CN=httpd-root-ca, O=bitools-CA 2026/12/4 17:10:30
+470F75B52CECA37E2833AA24E6B108F00F00BAE1 CN=httpd-root-ca, O=bitools-CA 2026/12/7 10:38:01
+30E2F97AD0757CD7349208B2AF37A7EB70B66398 CN=httpd-root-ca, O=bitools-CA 2026/12/3 15:40:20
+1B7D64622CCC29F2091D6746E61F5A55C81348F7 CN=httpd-root-ca, O=bitools-CA 2026/12/7 10:53:34
+
+```
+
+运行以下命令，强制删除所有匹配的证书：
+```powershell
+# 删除 LocalMachine 下的所有同名证书, 可能很慢，或者一次只能删除一条
+Get-ChildItem -Path Cert:\LocalMachine\Root | Where-Object { $_.Subject -like "*httpd-root-ca*" } | Remove-Item -Force
+# 删除 CurrentUser 下的素有同名证书，可能很慢，或者一次只能删除一条
+Get-ChildItem -Path Cert:\CurrentUser\Root | Where-Object { $_.Subject -like "*httpd-root-ca*" } | Remove-Item -Force
+
+# 强制批量删除 LocalMachine 下的所有同名证书
+Get-ChildItem -Path Cert:\LocalMachine\Root | Where-Object { $_.Subject -like "*httpd-root-ca*" } | Remove-Item -Force -Confirm:$false -ErrorAction SilentlyContinue
+
+# 强制批量删除 CurrentUser 下的所有同名证书
+Get-ChildItem -Path Cert:\CurrentUser\Root | Where-Object { $_.Subject -like "*httpd-root-ca*" } | Remove-Item -Force -Confirm:$false -ErrorAction SilentlyContinue
+```
