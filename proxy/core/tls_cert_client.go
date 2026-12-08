@@ -122,7 +122,7 @@ func saveCertBundle(dir string, b *ProxyCertBundle) error {
 	}{
 		{"httpd.cert.pem", b.CertPem, 0644},
 		{"httpd.key.pem", b.KeyPem, 0600},
-		// {"httpd.ca.crt", b.RootCA, 0644},
+		{"httpd.ca.crt", b.RootCA, 0644},
 	}
 
 	for _, f := range files {
