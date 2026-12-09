@@ -1,0 +1,34 @@
+step login
+action=login
+method=POST
+url=https://{{host}}/api/login
+body={"username":"admin","password":"xxx"}
+timeout=30s
+retry_max=2
+retry_delay=1s
+status_code=200
+assert=data.ok==true
+export=token=data.token
+
+
+step query_status
+action=request
+method=GET
+url=https://{{host}}/api/status
+timeout=30s
+retry_max=2
+retry_delay=1s
+status_code=200
+assert=data.progress < 100
+
+step upload_fw
+action=upload
+url=https://{{host}}/api/upload
+file=./firmware.bin
+form_field=fwfile
+form_data={"version":"v1.0"}
+timeout=5m
+retry_max=1
+retry_delay=2s
+status_code=200
+assert=data.ok === true
