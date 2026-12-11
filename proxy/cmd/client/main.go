@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -14,8 +15,39 @@ import (
 	"proxy/forward"
 )
 
+func parseProxyArg(s string) ([]forward.ProxySpec, error) {
+	var out []forward.ProxySpec
+	parts := strings.Split(s, ",")
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		protoPort := strings.SplitN(p, ":", 2)
+		spec := forward.ProxySpec{Proto: protoPort[0], Port: 0}
+		if len(protoPort) == 2 {
+			var port int
+			if _, err := fmt.Sscan(protoPort[1], &port); err != nil {
+				return nil, fmt.Errorf("invalid port for %q: %w", p, err)
+			}
+			spec.Port = port
+		}
+		switch spec.Proto {
+		case "socks5", "connect", "connect-tls":
+		default:
+			return nil, fmt.Errorf("unsupported proxy proto: %s", spec.Proto)
+		}
+		out = append(out, spec)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no proxy specified")
+	}
+	return out, nil
+}
+
 func main() {
-	proxyMethod := flag.String("proxy", "connect-tls", "socks5 / connect / connect-tls")
+	proxyArg := flag.String("proxy", "connect-tls",
+		`socks5,connect or socks5:1080,connect:8000,connect-tls:8443`)
 	serverAddr := flag.String("server", "", "remote tunnel server address, empty when -discover=true")
 	tunnelName := flag.String("tunnel", "quic", "http2 / ssh2 / quic")
 	discover := flag.Bool("discover", true, "auto discover tunnel server via multicast")
@@ -28,6 +60,20 @@ func main() {
 	sshKeyPath := flag.String("ssh.key", "", "ssh private key file path")
 
 	flag.Parse()
+
+	proxyList, err := parseProxyArg(*proxyArg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "parse -proxy failed: %v\n", err)
+		os.Exit(1)
+	}
+
+	needCert := false
+	for _, sp := range proxyList {
+		if sp.Proto == "connect-tls" {
+			needCert = true
+			break
+		}
+	}
 
 	switcher := core.NewTunnelSwitcher()
 
@@ -79,7 +125,6 @@ func main() {
 		return list, nil
 	}
 
-	// 证书变量，给 connect-tls 使用
 	var proxyCert *core.ProxyCertBundle
 
 	ctrlSrv := core.NewControlServer(switcher, doDiscover, *sshUser, *sshPass, *sshKeyPath)
@@ -111,8 +156,7 @@ func main() {
 				fmt.Printf("[discover] selected first node, QUICAddr=%s, CertServerAddr=%s\n",
 					firstNode.QUICAddr, firstNode.CertServerAddr)
 
-				// 拉代理证书，只有 connect-tls 需要
-				if *proxyMethod == "connect-tls" && firstNode.CertServerAddr != "" {
+				if needCert && firstNode.CertServerAddr != "" {
 					fmt.Printf("[cert] fetch proxy cert from %s\n", firstNode.CertServerAddr)
 					bundle, err := core.FetchProxyCerts(firstNode.CertServerAddr)
 					if err != nil {
@@ -138,24 +182,30 @@ func main() {
 		fmt.Println("Discover done, you can change tunnel in UI")
 	}
 
-	// 关键修复：不为 nil 才取证书
-	if *proxyMethod == "connect-tls" && proxyCert == nil {
-		fmt.Fprintf(os.Stderr, "Get Proxy Tls Cert failed!\n")
+	if needCert && proxyCert == nil {
+		fmt.Fprintf(os.Stderr, "connect-tls requires proxy certificate, but cert not available\n")
 		os.Exit(1)
 	}
-	forward.SetHttpsProxyTLSCert(proxyCert)
-
-	port, err := forward.ServeProxy(*proxyMethod, switcher)
+	// 启动多个代理服务器
+	runner := forward.NewProxyRunner()
+	// 直通白名单 172.26.0.0/16 整个网段 + 单个IP
+	whitelist := []string{
+		"172.26.0.0/16",
+		"192.168.1.50/32",
+	}
+	err = runner.StartProxyServers(switcher, proxyList, whitelist, proxyCert)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Start local proxy failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "start proxy set failed: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Printf("Proxy Method: %s\n", *proxyMethod)
-	fmt.Printf("LISTEN_PORT=%d\n", port)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
-	fmt.Println("\nShutting down...")
+
+	fmt.Println("\nShutting down local proxies...")
+	runner.ShutdownProxyServers()
+
+	fmt.Println("Closing tunnel...")
 	_ = switcher.CloseCurrent()
 }

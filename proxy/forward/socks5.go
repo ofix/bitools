@@ -9,10 +9,11 @@ import (
 	"sync"
 )
 
-func ServeSocks5(handler *ProxyHandler) (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+func ServeSocks5(handler *ProxyHandler, portArg int) (int, net.Listener, error) {
+	addr := fmt.Sprintf("127.0.0.1:%d", portArg)
+	l, err := net.Listen("tcp", addr)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 
@@ -26,7 +27,7 @@ func ServeSocks5(handler *ProxyHandler) (int, error) {
 			go handleSocks5(conn, handler)
 		}
 	}()
-	return port, nil
+	return port, l, nil
 }
 
 func handleSocks5(conn net.Conn, handler *ProxyHandler) {
@@ -123,7 +124,7 @@ func handleSocks5(conn net.Conn, handler *ProxyHandler) {
 
 	// ===== 打开隧道流 =====
 	ctx := context.Background()
-	stream, err := handler.GetProxyStream(ctx)
+	stream, err := handler.GetProxyStream(ctx, target)
 	if err != nil {
 		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return

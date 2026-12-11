@@ -17,15 +17,16 @@ import (
 )
 
 // ServeConnectTLS 仅在外部传入证书时可用，无证书直接报错
-func ServeConnectTLS(handler *ProxyHandler, certBundle *core.ProxyCertBundle) (int, error) {
+// 修改：多出返回 net.Listener
+func ServeConnectTLS(handler *ProxyHandler, certBundle *core.ProxyCertBundle, portArg int) (int, net.Listener, error) {
 	if certBundle == nil {
-		return 0, fmt.Errorf("connect-tls requires certificate from discovery server, no cert provided")
+		return 0, nil, fmt.Errorf("connect-tls requires certificate from discovery server, no cert provided")
 	}
 
 	// 从 PEM 解析证书密钥对
 	certPair, err := tls.X509KeyPair(certBundle.CertPem, certBundle.KeyPem)
 	if err != nil {
-		return 0, fmt.Errorf("load x509 key pair: %w", err)
+		return 0, nil, fmt.Errorf("load x509 key pair: %w", err)
 	}
 
 	tlsConf := &tls.Config{
@@ -34,11 +35,12 @@ func ServeConnectTLS(handler *ProxyHandler, certBundle *core.ProxyCertBundle) (i
 		ClientAuth:   tls.NoClientCert,
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	addr := fmt.Sprintf("127.0.0.1:%d", portArg)
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
+	actualPort := ln.Addr().(*net.TCPAddr).Port
 	tlsLn := tls.NewListener(ln, tlsConf)
 
 	go func() {
@@ -51,7 +53,7 @@ func ServeConnectTLS(handler *ProxyHandler, certBundle *core.ProxyCertBundle) (i
 			go handleConnectTLS(conn, handler)
 		}
 	}()
-	return port, nil
+	return actualPort, ln, nil
 }
 
 func handleConnectTLS(client net.Conn, handler *ProxyHandler) {
@@ -99,7 +101,7 @@ func handleConnectTLS(client net.Conn, handler *ProxyHandler) {
 
 	// 先建立上游通道，成功后再回 200
 	ctx := context.Background()
-	stream, err := handler.GetProxyStream(ctx)
+	stream, err := handler.GetProxyStream(ctx, targetAddr)
 	if err != nil {
 		log.Printf("[TLS-CONNECT] GetProxyStream error: %v", err)
 		_, _ = client.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))

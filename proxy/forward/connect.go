@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -11,10 +12,11 @@ import (
 	"sync"
 )
 
-func ServeConnect(handler *ProxyHandler) (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+func ServeConnect(handler *ProxyHandler, portArg int) (int, net.Listener, error) {
+	addr := fmt.Sprintf("127.0.0.1:%d", portArg)
+	l, err := net.Listen("tcp", addr)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 
@@ -27,7 +29,7 @@ func ServeConnect(handler *ProxyHandler) (int, error) {
 			go handleConnect(conn, handler)
 		}
 	}()
-	return port, nil
+	return port, l, nil
 }
 
 func handleConnect(client net.Conn, handler *ProxyHandler) {
@@ -77,7 +79,7 @@ func handleConnect(client net.Conn, handler *ProxyHandler) {
 	log.Println("[CONNECT] replied 200 ok")
 
 	ctx := context.Background()
-	stream, err := handler.GetProxyStream(ctx)
+	stream, err := handler.GetProxyStream(ctx, targetAddr)
 	if err != nil {
 		log.Printf("[CONNECT] GetProxyStream error: %v", err)
 		return
