@@ -27,6 +27,7 @@ func ServeSocks5(handler *ProxyHandler, portArg int) (int, net.Listener, error) 
 			go handleSocks5(conn, handler)
 		}
 	}()
+	fmt.Printf("SOCK5_LISTEN_PORT=%d\n", port)
 	return port, l, nil
 }
 

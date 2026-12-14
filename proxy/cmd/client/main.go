@@ -46,7 +46,7 @@ func parseProxyArg(s string) ([]forward.ProxySpec, error) {
 }
 
 func main() {
-	proxyArg := flag.String("proxy", "connect-tls",
+	proxyArg := flag.String("proxy", "connect-tls,socks5",
 		`socks5,connect or socks5:1080,connect:8000,connect-tls:8443`)
 	serverAddr := flag.String("server", "", "remote tunnel server address, empty when -discover=true")
 	tunnelName := flag.String("tunnel", "quic", "http2 / ssh2 / quic")

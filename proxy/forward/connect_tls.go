@@ -53,6 +53,7 @@ func ServeConnectTLS(handler *ProxyHandler, certBundle *core.ProxyCertBundle, po
 			go handleConnectTLS(conn, handler)
 		}
 	}()
+	fmt.Printf("HTTPS_LISTEN_PORT=%d\n", actualPort)
 	return actualPort, ln, nil
 }
 

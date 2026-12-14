@@ -29,6 +29,7 @@ func ServeConnect(handler *ProxyHandler, portArg int) (int, net.Listener, error)
 			go handleConnect(conn, handler)
 		}
 	}()
+	fmt.Printf("HTTP_LISTEN_PORT=%d\n", port)
 	return port, l, nil
 }
 

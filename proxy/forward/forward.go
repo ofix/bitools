@@ -170,12 +170,11 @@ func (r *ProxyRunner) StartProxyServers(sw *core.TunnelSwitcher, specs []ProxySp
 	handler := NewProxyHandler(sw)
 	handler.SetDirectWhitelist(whitelist)
 	for _, spec := range specs {
-		port, err := r.StartProxyServer(handler, spec, certBundle)
+		_, err := r.StartProxyServer(handler, spec, certBundle)
 		if err != nil {
 			r.ShutdownProxyServers()
 			return err
 		}
-		fmt.Printf("Proxy %s listen on %d\n", spec.Proto, port)
 	}
 	return nil
 }
