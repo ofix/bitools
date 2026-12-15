@@ -285,7 +285,7 @@ const {
       tunnelProc.stdout.on('data', (buf) => {
         const str = buf.toString('utf8');
         console.log('[Tunnel stdout]', str.trim());
-        const match = str.match(/LISTEN_PORT=(\d+)/);
+        const match = str.match(/SOCK5_LISTEN_PORT=(\d+)/);
         if (match && !gotPort) {
           gotPort = true;
           tunnelPort = parseInt(match[1], 10);
