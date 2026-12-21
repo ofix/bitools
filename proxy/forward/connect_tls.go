@@ -57,6 +57,7 @@ func ServeConnectTLS(handler *ProxyHandler, certBundle *core.ProxyCertBundle, po
 	return actualPort, ln, nil
 }
 
+// handleConnectTLS TLS 代理入口，只做请求分发
 func handleConnectTLS(client net.Conn, handler *ProxyHandler) {
 	// 整体超时保护，避免半开连接无限期挂住
 	client.SetDeadline(time.Now().Add(5 * time.Minute))
@@ -72,10 +73,26 @@ func handleConnectTLS(client net.Conn, handler *ProxyHandler) {
 	}
 
 	parts := strings.Fields(reqLine)
-	if len(parts) != 3 || strings.ToUpper(parts[0]) != "CONNECT" {
-		log.Printf("[TLS-CONNECT] invalid method, req: %q", reqLine)
+	if len(parts) < 3 {
+		log.Printf("[TLS-CONNECT] malformed request line, req: %q", reqLine)
+		_, _ = client.Write([]byte("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
 		return
 	}
+	method := strings.ToUpper(parts[0])
+
+	if method == "CONNECT" {
+		handleConnectTunnel(client, br, handler, parts)
+	} else if method == "GET" || method == "POST" || method == "PUT" || method == "DELETE" || method == "HEAD" {
+		handleHTTPProxy(client, br, handler, parts)
+	} else {
+		log.Printf("[TLS-CONNECT] unsupported method %q, req: %q", method, reqLine)
+		_, _ = client.Write([]byte("HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
+		return
+	}
+}
+
+// handleConnectTunnel 独立函数：处理 CONNECT 隧道（访问 HTTPS 站点）
+func handleConnectTunnel(client net.Conn, br *bufio.Reader, handler *ProxyHandler, parts []string) {
 	targetAddr := parts[1]
 
 	// 读取并丢弃请求头，同时限制总长度，防止恶意超长头部
@@ -143,7 +160,7 @@ func handleConnectTLS(client net.Conn, handler *ProxyHandler) {
 	go func() {
 		defer wg.Done()
 		_, err := io.Copy(stream, client)
-		if err != nil {
+		if err != nil && err != io.EOF && !strings.Contains(err.Error(), "use of closed network connection") {
 			log.Printf("[TLS-CONNECT] client->stream copy err: %v", err)
 		}
 		_ = stream.Close()
@@ -151,7 +168,7 @@ func handleConnectTLS(client net.Conn, handler *ProxyHandler) {
 	go func() {
 		defer wg.Done()
 		_, err := io.Copy(client, stream)
-		if err != nil {
+		if err != nil && err != io.EOF && !strings.Contains(err.Error(), "use of closed network connection") {
 			log.Printf("[TLS-CONNECT] stream->client copy err: %v", err)
 		}
 		_ = client.Close()
