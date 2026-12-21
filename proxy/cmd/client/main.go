@@ -59,6 +59,9 @@ func main() {
 	sshPass := flag.String("ssh.pass", "~1qa12ws", "ssh password")
 	sshKeyPath := flag.String("ssh.key", "", "ssh private key file path")
 
+	userDirectWhitelist := flag.String("direct.whitelist", "",
+		`additional direct whitelist, comma separated: 10.0.0.0/8,*.test.com.cn,192.168.*`)
+
 	flag.Parse()
 
 	proxyList, err := parseProxyArg(*proxyArg)
@@ -186,18 +189,37 @@ func main() {
 		fmt.Fprintf(os.Stderr, "connect-tls requires proxy certificate, but cert not available\n")
 		os.Exit(1)
 	}
-	// 启动多个代理服务器
-	runner := forward.NewProxyRunner()
-	// 直通白名单
-	whitelist := []string{
-		"10.46.*",   // A 网地址白名单
-		"192.168.*", // C 网地址白名单
-		"172.26.*",  // C 网地址白名单
+
+	// 内置基础白名单
+	baseWhitelist := []string{
+		"10.46.*",
+		"192.168.*",
+		"172.26.*",
 		"1.1.1.1",
 		"10.11.64.19",
 		"*.greatwall.com.cn",
 	}
-	err = runner.StartProxyServers(switcher, proxyList, whitelist, proxyCert)
+
+	// 合并 + 去重
+	ruleSet := make(map[string]bool)
+	for _, r := range baseWhitelist {
+		ruleSet[r] = true
+	}
+	if *userDirectWhitelist != "" {
+		for _, part := range strings.Split(*userDirectWhitelist, ",") {
+			r := strings.TrimSpace(part)
+			if r != "" {
+				ruleSet[r] = true
+			}
+		}
+	}
+	mergedWhitelist := make([]string, 0, len(ruleSet))
+	for r := range ruleSet {
+		mergedWhitelist = append(mergedWhitelist, r)
+	}
+
+	runner := forward.NewProxyRunner()
+	err = runner.StartProxyServers(switcher, proxyList, mergedWhitelist, proxyCert)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start proxy set failed: %v\n", err)
 		os.Exit(1)
