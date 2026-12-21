@@ -61,18 +61,15 @@ func handleConnectTLS(client net.Conn, handler *ProxyHandler) {
 	// 整体超时保护，避免半开连接无限期挂住
 	client.SetDeadline(time.Now().Add(5 * time.Minute))
 	defer func() {
-		log.Println("[TLS-CONNECT] client close")
 		_ = client.Close()
 	}()
 
 	br := bufio.NewReader(client)
-
 	reqLine, err := br.ReadString('\n')
 	if err != nil {
 		log.Printf("[TLS-CONNECT] read request line failed: %v", err)
 		return
 	}
-	log.Printf("[TLS-CONNECT] request line: %q", reqLine)
 
 	parts := strings.Fields(reqLine)
 	if len(parts) != 3 || strings.ToUpper(parts[0]) != "CONNECT" {
@@ -114,35 +111,42 @@ func handleConnectTLS(client net.Conn, handler *ProxyHandler) {
 		log.Printf("[TLS-CONNECT] write 200 resp err: %v", err)
 		return
 	}
-	log.Println("[TLS-CONNECT] replied 200 ok")
 
-	// 向上游发送目标地址（2字节大端长度 + 地址）
-	addrBytes := []byte(targetAddr)
-	if len(addrBytes) > math.MaxUint16 {
-		log.Println("[TLS-CONNECT] target address too long")
-		return
-	}
-	var lenBuf [2]byte
-	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(addrBytes)))
-	if _, err := stream.Write(lenBuf[:]); err != nil {
-		log.Printf("[TLS-CONNECT] write len header err: %v", err)
-		return
-	}
-	if _, err := stream.Write(addrBytes); err != nil {
-		log.Printf("[TLS-CONNECT] write addr header err: %v", err)
-		return
+	// 判断是否直通流，直通就跳过隧道私有头
+	isDirect := false
+	if dm, ok := stream.(StreamDirectMarker); ok {
+		isDirect = dm.IsDirectStream()
 	}
 
-	// 双向转发：任一端结束即关闭两端，避免 goroutine 泄漏
+	if !isDirect {
+		addrBytes := []byte(targetAddr)
+		if len(addrBytes) > math.MaxUint16 {
+			log.Println("[TLS-CONNECT] target address too long")
+			return
+		}
+		var lenBuf [2]byte
+		binary.BigEndian.PutUint16(lenBuf[:], uint16(len(addrBytes)))
+		if _, err := stream.Write(lenBuf[:]); err != nil {
+			log.Printf("[TLS-CONNECT] write len header err: %v", err)
+			return
+		}
+		if _, err := stream.Write(addrBytes); err != nil {
+			log.Printf("[TLS-CONNECT] write addr header err: %v", err)
+			return
+		}
+	}
+
+	// 双向拷贝：使用原始 client，不再复用 br
+	// 任一端结束即关闭两端，避免 goroutine 泄漏
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, err := io.Copy(stream, br)
+		_, err := io.Copy(stream, client)
 		if err != nil {
 			log.Printf("[TLS-CONNECT] client->stream copy err: %v", err)
 		}
-		stream.Close() // 通知另一方向退出
+		_ = stream.Close()
 	}()
 	go func() {
 		defer wg.Done()
@@ -150,8 +154,7 @@ func handleConnectTLS(client net.Conn, handler *ProxyHandler) {
 		if err != nil {
 			log.Printf("[TLS-CONNECT] stream->client copy err: %v", err)
 		}
-		client.Close() // 通知另一方向退出
+		_ = client.Close()
 	}()
 	wg.Wait()
-	log.Println("[TLS-CONNECT] tunnel exit")
 }

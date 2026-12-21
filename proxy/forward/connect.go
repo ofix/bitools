@@ -90,13 +90,16 @@ func handleTunnel(client net.Conn, br *bufio.Reader, handler *ProxyHandler, targ
 	}
 	defer stream.Close()
 
-	writeAddrHeader(stream, targetAddr)
+	if err := writeAddrHeader(stream, targetAddr); err != nil {
+		log.Printf("[CONNECT] write addr header err: %v", err)
+		return
+	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(stream, br)
+		_, _ = io.Copy(stream, client)
 	}()
 	go func() {
 		defer wg.Done()
@@ -105,7 +108,7 @@ func handleTunnel(client net.Conn, br *bufio.Reader, handler *ProxyHandler, targ
 	wg.Wait()
 }
 
-// handleHTTPProxy 处理普通 HTTP 代理请求
+// 处理普通 HTTP 代理请求
 func handleHTTPProxy(client net.Conn, br *bufio.Reader, handler *ProxyHandler, parts []string) {
 	method := parts[0]
 	rawURL := parts[1]
@@ -166,7 +169,10 @@ func handleHTTPProxy(client net.Conn, br *bufio.Reader, handler *ProxyHandler, p
 	}
 	defer stream.Close()
 
-	writeAddrHeader(stream, targetAddr)
+	if err := writeAddrHeader(stream, targetAddr); err != nil {
+		log.Printf("[HTTP] write addr header err: %v", err)
+		return
+	}
 
 	if _, err := stream.Write([]byte(reqBuf.String())); err != nil {
 		log.Printf("[HTTP] write request header err: %v", err)
@@ -177,27 +183,26 @@ func handleHTTPProxy(client net.Conn, br *bufio.Reader, handler *ProxyHandler, p
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(stream, br) // 转发 body
+		_, _ = io.Copy(stream, br)
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(client, stream) // 回写响应
+		_, _ = io.Copy(client, stream)
 	}()
 	wg.Wait()
 }
 
-func writeAddrHeader(stream io.Writer, targetAddr string) error {
-	addrBytes := []byte(targetAddr)
+// 仅在非直通流时写入隧道私有头
+func writeAddrHeader(stream net.Conn, targetAddr string) error {
+	if dm, ok := stream.(StreamDirectMarker); ok && dm.IsDirectStream() {
+		return nil
+	}
+	raw := []byte(targetAddr)
+	if len(raw) > 65535 {
+		return fmt.Errorf("target address too long")
+	}
 	var lenBuf [2]byte
-	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(addrBytes)))
-
-	if _, err := stream.Write(lenBuf[:]); err != nil {
-		log.Printf("[HTTP] write len header err: %v", err)
-		return err
-	}
-	if _, err := stream.Write(addrBytes); err != nil {
-		log.Printf("[HTTP] write addr header err: %v", err)
-		return err
-	}
-	return nil
+	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(raw)))
+	_, err := stream.Write(append(lenBuf[:], raw...))
+	return err
 }

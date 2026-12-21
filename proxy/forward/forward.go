@@ -25,6 +25,20 @@ type ProxyHandler struct {
 	directDomainPatterns []string
 }
 
+// StreamDirectMarker 能力标记：是否为直通裸流
+type StreamDirectMarker interface {
+	IsDirectStream() bool
+}
+
+// directConnWrapper 包装原生 net.Conn，标记为直通流
+type directConnWrapper struct {
+	net.Conn
+}
+
+func (d *directConnWrapper) IsDirectStream() bool {
+	return true
+}
+
 func NewProxyHandler(sw *core.TunnelSwitcher) *ProxyHandler {
 	return &ProxyHandler{
 		sw:     sw,
@@ -87,6 +101,7 @@ func (s *ProxyHandler) SetDirectWhitelist(rules []string) error {
 	defer s.mu.Unlock()
 	s.directIPNets = ipNets
 	s.directDomainPatterns = domainPatterns
+	fmt.Printf("DEBUG loaded ip nets count=%d, domain patterns=%#v\n", len(s.directIPNets), s.directDomainPatterns)
 	return nil
 }
 
@@ -98,12 +113,16 @@ func expandIPStarToCIDR(s string) (string, error) {
 	if len(seg) < 1 || len(seg) > 4 {
 		return "", fmt.Errorf("invalid ip star segments")
 	}
-	prefix := strings.Join(seg, ".")
 	maskLen := len(seg) * 8
+	// 再补齐到 4 段
+	for i := len(seg); i < 4; i++ {
+		seg = append(seg, "0")
+	}
+	prefix := strings.Join(seg, ".")
 	if maskLen < 0 || maskLen > 32 {
 		return "", fmt.Errorf("mask length out of range")
 	}
-	return fmt.Sprintf("%s.0/%d", prefix, maskLen), nil
+	return fmt.Sprintf("%s/%d", prefix, maskLen), nil
 }
 
 // matchDomain 简单后缀匹配 *.greatwall.com.cn
@@ -122,11 +141,12 @@ func (s *ProxyHandler) isDirectTarget(addr string) bool {
 	if err != nil {
 		host = addr
 	}
-
 	ip := net.ParseIP(host)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if ip != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		for _, r := range s.directIPNets {
 			if r.Contains(ip) {
 				return true
@@ -136,8 +156,6 @@ func (s *ProxyHandler) isDirectTarget(addr string) bool {
 	}
 
 	// 域名匹配
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	for _, pat := range s.directDomainPatterns {
 		if matchDomain(host, pat) {
 			return true
@@ -149,13 +167,14 @@ func (s *ProxyHandler) isDirectTarget(addr string) bool {
 // GetProxyStream 每次请求流时实时取当前隧道
 func (h *ProxyHandler) GetProxyStream(ctx context.Context, targetAddr string) (net.Conn, error) {
 	if h.isDirectTarget(targetAddr) {
-		// 局域网白名单，直通
+		fmt.Printf("命中直通白名单\n")
 		dialer := net.Dialer{}
 		conn, err := dialer.DialContext(ctx, "tcp", targetAddr)
 		if err != nil {
 			return nil, fmt.Errorf("direct dial %s failed: %w", targetAddr, err)
 		}
-		return conn, nil
+		// 包装，带上直通标记
+		return &directConnWrapper{Conn: conn}, nil
 	}
 	tun := h.sw.GetTunnel()
 	if tun == nil {
@@ -243,7 +262,9 @@ func (r *ProxyRunner) StartProxyServer(h *ProxyHandler, spec ProxySpec, certBund
 
 func (r *ProxyRunner) StartProxyServers(sw *core.TunnelSwitcher, specs []ProxySpec, whitelist []string, certBundle *core.ProxyCertBundle) error {
 	handler := NewProxyHandler(sw)
-	handler.SetDirectWhitelist(whitelist)
+	if err := handler.SetDirectWhitelist(whitelist); err != nil {
+		return fmt.Errorf("setup direct whitelist failed: %w", err)
+	}
 	for _, spec := range specs {
 		_, err := r.StartProxyServer(handler, spec, certBundle)
 		if err != nil {

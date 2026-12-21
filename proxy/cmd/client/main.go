@@ -198,6 +198,7 @@ func main() {
 		"1.1.1.1",
 		"10.11.64.19",
 		"*.greatwall.com.cn",
+		"*.cec.com.cn",
 	}
 
 	// 合并 + 去重

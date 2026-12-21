@@ -123,31 +123,39 @@ func handleSocks5(conn net.Conn, handler *ProxyHandler) {
 		return
 	}
 
-	// ===== 打开隧道流 =====
+	// ===== 打开流 =====
 	ctx := context.Background()
 	stream, err := handler.GetProxyStream(ctx, target)
 	if err != nil {
 		_, _ = conn.Write([]byte{0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
-	// ❗❗ 删除这里的 defer stream.Close()
-	raw := []byte(target)
-	if len(raw) > 65535 {
-		_ = stream.Close()
-		return
-	}
-	var lenBuf [2]byte
-	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(raw)))
-	_, err = stream.Write(append(lenBuf[:], raw...))
-	if err != nil {
-		_ = stream.Close()
-		return
+
+	// 标记判断：直通流跳过隧道私有前置包头
+	isDirect := false
+	if dm, ok := stream.(StreamDirectMarker); ok {
+		isDirect = dm.IsDirectStream()
 	}
 
-	// 回复 SOCKS5 成功
+	if !isDirect {
+		raw := []byte(target)
+		if len(raw) > 65535 {
+			_ = stream.Close()
+			return
+		}
+		var lenBuf [2]byte
+		binary.BigEndian.PutUint16(lenBuf[:], uint16(len(raw)))
+		_, err = stream.Write(append(lenBuf[:], raw...))
+		if err != nil {
+			_ = stream.Close()
+			return
+		}
+	}
+
+	// 回复 SOCKS5 连接成功（这个必须发，和直通/隧道无关）
 	_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 
-	// 双向转发
+	// 双向转发，沿用你原有安全关闭逻辑
 	var once sync.Once
 	closeStream := func() {
 		once.Do(func() {
