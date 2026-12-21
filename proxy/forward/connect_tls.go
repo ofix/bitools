@@ -101,6 +101,9 @@ func handleConnectTunnel(client net.Conn, br *bufio.Reader, handler *ProxyHandle
 	for {
 		line, err := br.ReadString('\n')
 		if err != nil {
+			if err == io.EOF {
+				return
+			}
 			log.Printf("[TLS-CONNECT] read header line err: %v", err)
 			return
 		}
@@ -157,21 +160,32 @@ func handleConnectTunnel(client net.Conn, br *bufio.Reader, handler *ProxyHandle
 	// 任一端结束即关闭两端，避免 goroutine 泄漏
 	var wg sync.WaitGroup
 	wg.Add(2)
+
+	var once sync.Once
+	closeTunnel := func() {
+		once.Do(func() {
+			_ = stream.Close()
+			_ = client.Close()
+		})
+	}
+
 	go func() {
 		defer wg.Done()
 		_, err := io.Copy(stream, client)
-		if err != nil && err != io.EOF && !strings.Contains(err.Error(), "use of closed network connection") {
+		if err != nil && err != io.EOF && !isWindowsConnAbortErr(err) && !strings.Contains(err.Error(), "use of closed network connection") {
 			log.Printf("[TLS-CONNECT] client->stream copy err: %v", err)
 		}
-		_ = stream.Close()
+		closeTunnel()
 	}()
+
 	go func() {
 		defer wg.Done()
 		_, err := io.Copy(client, stream)
-		if err != nil && err != io.EOF && !strings.Contains(err.Error(), "use of closed network connection") {
+		if err != nil && err != io.EOF && !isWindowsConnAbortErr(err) && !strings.Contains(err.Error(), "use of closed network connection") {
 			log.Printf("[TLS-CONNECT] stream->client copy err: %v", err)
 		}
-		_ = client.Close()
+		closeTunnel()
 	}()
+
 	wg.Wait()
 }

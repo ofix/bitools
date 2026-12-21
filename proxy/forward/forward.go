@@ -3,11 +3,13 @@ package forward
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"proxy/core"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // 代理设置，代理协议+代理端口
@@ -135,6 +137,15 @@ func matchDomain(host, pattern string) bool {
 	return strings.HasSuffix(host, suffix)
 }
 
+func isWindowsConnAbortErr(err error) bool {
+	var se syscall.Errno
+	if ok := errors.As(err, &se); ok {
+		// WSAECONNABORTED = 10053
+		return se == 10053
+	}
+	return false
+}
+
 // isDirectTarget 判断目标是否直通
 func (s *ProxyHandler) isDirectTarget(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
@@ -167,7 +178,6 @@ func (s *ProxyHandler) isDirectTarget(addr string) bool {
 // GetProxyStream 每次请求流时实时取当前隧道
 func (h *ProxyHandler) GetProxyStream(ctx context.Context, targetAddr string) (net.Conn, error) {
 	if h.isDirectTarget(targetAddr) {
-		fmt.Printf("命中直通白名单\n")
 		dialer := net.Dialer{}
 		conn, err := dialer.DialContext(ctx, "tcp", targetAddr)
 		if err != nil {
