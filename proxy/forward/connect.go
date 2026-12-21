@@ -36,7 +36,6 @@ func ServeConnect(handler *ProxyHandler, portArg int) (int, net.Listener, error)
 
 func handleConnect(client net.Conn, handler *ProxyHandler) {
 	defer func() {
-		log.Println("[HTTP] client close")
 		_ = client.Close()
 	}()
 
@@ -83,7 +82,6 @@ func handleTunnel(client net.Conn, br *bufio.Reader, handler *ProxyHandler, targ
 		log.Printf("[CONNECT] write 200 resp err: %v", err)
 		return
 	}
-	log.Println("[CONNECT] replied 200 ok")
 	ctx := context.Background()
 	stream, err := handler.GetProxyStream(ctx, targetAddr)
 	if err != nil {
@@ -105,7 +103,6 @@ func handleTunnel(client net.Conn, br *bufio.Reader, handler *ProxyHandler, targ
 		_, _ = io.Copy(client, stream)
 	}()
 	wg.Wait()
-	log.Println("[CONNECT] tunnel exit")
 }
 
 // handleHTTPProxy 处理普通 HTTP 代理请求
@@ -187,7 +184,6 @@ func handleHTTPProxy(client net.Conn, br *bufio.Reader, handler *ProxyHandler, p
 		_, _ = io.Copy(client, stream) // 回写响应
 	}()
 	wg.Wait()
-	log.Println("[HTTP] proxy exit")
 }
 
 func writeAddrHeader(stream io.Writer, targetAddr string) error {
