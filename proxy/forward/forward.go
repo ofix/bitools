@@ -5,9 +5,9 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"sync"
-
 	"proxy/core"
+	"strings"
+	"sync"
 )
 
 // 代理设置，代理协议+代理端口
@@ -20,8 +20,9 @@ type ProxyHandler struct {
 	sw     *core.TunnelSwitcher
 	mu     sync.Mutex
 	muxMap map[core.Tunnel]*core.StreamMux
-	// 直通白名单：网段列表
-	directWhitelist []*net.IPNet
+	// 直通白名单：网段列表和域名匹配
+	directIPNets         []*net.IPNet
+	directDomainPatterns []string
 }
 
 func NewProxyHandler(sw *core.TunnelSwitcher) *ProxyHandler {
@@ -31,40 +32,114 @@ func NewProxyHandler(sw *core.TunnelSwitcher) *ProxyHandler {
 	}
 }
 
-// SetDirectWhitelist 批量设置白名单，支持 CIDR、单个 IP
-// 示例入参：[]string{"172.26.0.0/16","192.168.1.10/32"}
-func (s *ProxyHandler) SetDirectWhitelist(cidrs []string) error {
-	list := make([]*net.IPNet, 0, len(cidrs))
-	for _, cidr := range cidrs {
-		_, ipNet, err := net.ParseCIDR(cidr)
-		if err != nil {
-			return fmt.Errorf("parse cidr %q failed: %w", cidr, err)
+// SetDirectWhitelist 批量设置直通白名单
+// 支持：CIDR(172.26.0.0/16)、单个IP、10.46.*、*.greatwall.com.cn
+func (s *ProxyHandler) SetDirectWhitelist(rules []string) error {
+	var ipNets []*net.IPNet
+	var domainPatterns []string
+
+	for _, raw := range rules {
+		rule := strings.TrimSpace(raw)
+		if rule == "" {
+			continue
 		}
-		list = append(list, ipNet)
+
+		// *.xxx 域名通配
+		if strings.HasPrefix(rule, "*.") {
+			domainPatterns = append(domainPatterns, rule)
+			continue
+		}
+
+		// 末尾 * 的 IP 简写，如 10.46.*
+		if strings.HasSuffix(rule, ".*") {
+			cidr, err := expandIPStarToCIDR(rule)
+			if err != nil {
+				return fmt.Errorf("expand ip star %q failed: %w", rule, err)
+			}
+			_, ipNet, err := net.ParseCIDR(cidr)
+			if err != nil {
+				return fmt.Errorf("parse expanded cidr %q failed: %w", cidr, err)
+			}
+			ipNets = append(ipNets, ipNet)
+			continue
+		}
+
+		// 标准 CIDR
+		_, ipNet, err := net.ParseCIDR(rule)
+		if err != nil {
+			// 尝试单个 IP，转为 /32 /128
+			ip := net.ParseIP(rule)
+			if ip == nil {
+				return fmt.Errorf("invalid rule %q: not cidr,ip,ip-star,domain wildcard", rule)
+			}
+			var mask net.IPMask
+			if ip.To4() != nil {
+				mask = net.CIDRMask(32, 32)
+			} else {
+				mask = net.CIDRMask(128, 128)
+			}
+			ipNet = &net.IPNet{IP: ip, Mask: mask}
+		}
+		ipNets = append(ipNets, ipNet)
 	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.directWhitelist = list
+	s.directIPNets = ipNets
+	s.directDomainPatterns = domainPatterns
 	return nil
 }
 
-// isDirectTarget 判断目标 host:addr 是否命中直通白名单
+// expandIPStarToCIDR 10.46.* → 10.46.0.0/16
+// 仅支持末尾一个 *
+func expandIPStarToCIDR(s string) (string, error) {
+	part := strings.TrimSuffix(s, ".*")
+	seg := strings.Split(part, ".")
+	if len(seg) < 1 || len(seg) > 4 {
+		return "", fmt.Errorf("invalid ip star segments")
+	}
+	prefix := strings.Join(seg, ".")
+	maskLen := len(seg) * 8
+	if maskLen < 0 || maskLen > 32 {
+		return "", fmt.Errorf("mask length out of range")
+	}
+	return fmt.Sprintf("%s.0/%d", prefix, maskLen), nil
+}
+
+// matchDomain 简单后缀匹配 *.greatwall.com.cn
+// 注意：不会匹配 greatwall.com.cn 本身，如需放行根域名要额外加一条
+func matchDomain(host, pattern string) bool {
+	if !strings.HasPrefix(pattern, "*.") {
+		return false
+	}
+	suffix := strings.TrimPrefix(pattern, "*")
+	return strings.HasSuffix(host, suffix)
+}
+
+// isDirectTarget 判断目标是否直通
 func (s *ProxyHandler) isDirectTarget(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		// 没有端口，直接拿原地址当 IP
 		host = addr
 	}
+
 	ip := net.ParseIP(host)
-	if ip == nil {
-		// 域名，不直通，走隧道
+	if ip != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, r := range s.directIPNets {
+			if r.Contains(ip) {
+				return true
+			}
+		}
 		return false
 	}
 
+	// 域名匹配
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, netRange := range s.directWhitelist {
-		if netRange.Contains(ip) {
+	for _, pat := range s.directDomainPatterns {
+		if matchDomain(host, pat) {
 			return true
 		}
 	}

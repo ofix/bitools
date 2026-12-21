@@ -188,10 +188,14 @@ func main() {
 	}
 	// 启动多个代理服务器
 	runner := forward.NewProxyRunner()
-	// 直通白名单 172.26.0.0/16 整个网段 + 单个IP
+	// 直通白名单
 	whitelist := []string{
-		"172.26.0.0/16",
-		"192.168.1.50/32",
+		"10.46.*",   // A 网地址白名单
+		"192.168.*", // C 网地址白名单
+		"172.26.*",  // C 网地址白名单
+		"1.1.1.1",
+		"10.11.64.19",
+		"*.greatwall.com.cn",
 	}
 	err = runner.StartProxyServers(switcher, proxyList, whitelist, proxyCert)
 	if err != nil {
