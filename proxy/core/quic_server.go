@@ -38,7 +38,6 @@ func handleTunnelStream(stream io.ReadWriteCloser) {
 		fmt.Printf("[stream] dial %s err: %v\n", target, err)
 		return
 	}
-	fmt.Printf("[stream] dial ok: %s\n", target)
 	defer remote.Close()
 
 	downCh := make(chan struct{})
@@ -72,7 +71,6 @@ func handleTunnelStream(stream io.ReadWriteCloser) {
 	}
 
 	_ = stream.Close()
-	fmt.Println("[stream] tunnel closed")
 }
 
 func NewQuicServer(ctx context.Context, listen string, cert tls.Certificate) (port int, err error) {
